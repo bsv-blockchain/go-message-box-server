@@ -12,10 +12,24 @@ import (
 // Bounds on what one paymail log record copies from the request and the
 // response. Both come from unauthenticated callers, so neither may grow a log
 // record without limit.
+// A real paymail path is far shorter than maxLoggedPath, so no real request
+// loses anything. The request line can be up to 1 MiB, and every path and
+// method under /api/bsvalias/ reaches the wrapper, even ones the inner mux
+// refuses.
 const (
 	maxLoggedUserAgent = 200
+	maxLoggedPath      = 512
+	maxLoggedMethod    = 16
 	maxLoggedErrorBody = 1 << 10
 )
+
+// clip cuts s to at most n bytes.
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
 
 // PaymailRequestLog wraps the public paymail routes and logs one record for
 // each request: the route, the status, the error code for a refused request,
@@ -29,16 +43,12 @@ func PaymailRequestLog(next http.Handler) http.Handler {
 		rec := &paymailLogWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 
-		ua := r.UserAgent()
-		if len(ua) > maxLoggedUserAgent {
-			ua = ua[:maxLoggedUserAgent]
-		}
 		args := []any{
-			"method", r.Method,
-			"path", r.URL.Path,
+			"method", clip(r.Method, maxLoggedMethod),
+			"path", clip(r.URL.Path, maxLoggedPath),
 			"status", rec.status,
 			"duration_ms", time.Since(start).Milliseconds(),
-			"user_agent", ua,
+			"user_agent", clip(r.UserAgent(), maxLoggedUserAgent),
 		}
 		if rec.status >= http.StatusBadRequest {
 			var e struct {

@@ -92,14 +92,27 @@ func TestPaymailRequestLog_BoundsWhatItCopies(t *testing.T) {
 	}))
 	r := httptest.NewRequestWithContext(t.Context(), "GET", "/.well-known/bsvalias", nil)
 	r.Header.Set("User-Agent", strings.Repeat("u", 1000))
+	r.Method = strings.Repeat("M", 1000)
+	r.URL.Path = "/api/bsvalias/" + strings.Repeat("p", 1<<20)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 
 	if w.Body.Len() != 4*maxLoggedErrorBody {
 		t.Errorf("body = %d bytes, the log must not cut the response", w.Body.Len())
 	}
-	if strings.Contains(buf.String(), strings.Repeat("u", maxLoggedUserAgent+1)) {
+	out := buf.String()
+	if strings.Contains(out, strings.Repeat("u", maxLoggedUserAgent+1)) {
 		t.Error("user agent is not cut to the limit")
+	}
+	if strings.Contains(out, strings.Repeat("M", maxLoggedMethod+1)) || !strings.Contains(out, "method="+strings.Repeat("M", maxLoggedMethod)) {
+		t.Error("method is not cut to the limit")
+	}
+	// The path keeps its first maxLoggedPath bytes, prefix included.
+	if strings.Contains(out, strings.Repeat("p", maxLoggedPath)) || !strings.Contains(out, "path=/api/bsvalias/pppp") {
+		t.Error("path is not cut to the limit")
+	}
+	if len(out) > 4<<10 {
+		t.Errorf("log record = %d bytes, want a bounded record", len(out))
 	}
 	if strings.Contains(buf.String(), "code=") {
 		t.Errorf("log %q has a code from a body that is not an error document", buf.String())

@@ -340,6 +340,24 @@ func TestMountPublicRoutes_LogsPaymailRequests(t *testing.T) {
 	}
 }
 
+// The log wraps the limiter, so a refused 429 still leaves a record. If the
+// wrap order is swapped, this test fails.
+func TestMountPublicRoutes_LogsRateLimitedPaymailRequests(t *testing.T) {
+	var buf bytes.Buffer
+	t.Cleanup(logger.SetOutput(&buf))
+	cfg := p2pTestConfig()
+	cfg.P2PRatePerMin = 1
+	root := mountP2PRoot(t, cfg)
+
+	serve(t, root, "GET", "/api/bsvalias/id/rosa@example.com", "")
+	if w := serve(t, root, "GET", "/api/bsvalias/id/rosa@example.com", ""); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request = %d, want 429", w.Code)
+	}
+	if out := buf.String(); !strings.Contains(out, "status=429") || !strings.Contains(out, "code=ERR_RATE_LIMITED") {
+		t.Errorf("log %q has no 429 record", out)
+	}
+}
+
 func TestMountP2P_OffServesNothing(t *testing.T) {
 	cfg := p2pTestConfig()
 	cfg.P2PReceiveEnabled = false
