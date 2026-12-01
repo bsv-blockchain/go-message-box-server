@@ -413,7 +413,8 @@ An optional receive rail that lets a legacy paymail wallet (HandCash and others)
 | `P2P_RECEIVE_ENABLED`  | `true` turns the rail on. Needs `PAYMAIL_DOMAIN` and `BROADCASTER_URL`, or the server refuses to start                          | `false` |
 | `BROADCASTER_URL`      | Arcade base URL, no trailing slash. `https`, or `http` for localhost only                                                       | unset   |
 | `BROADCASTER_API_KEY`  | Bearer key for the broadcaster, if it needs one                                                                                 | unset   |
-| `WOC_API_KEY`          | WhatsOnChain API key, used for SPV chain tracking and for fetching parents of raw transactions                                 | unset   |
+| `WOC_API_KEY`          | WhatsOnChain API key, used to fetch parents of raw transactions, and for SPV when `CHAINTRACKS_URL` is unset                                 | unset   |
+| `CHAINTRACKS_URL`      | Chaintracks base URL (the path before `/v2`) for SPV block headers, e.g. `https://broadcast.bsvblockchain.tech/chaintracks`. `https`, or `http` for localhost only. Unset: WhatsOnChain | unset   |
 | `PAYMAIL_AVATAR_URL`   | Avatar URL returned by the public profile capability                                                                            | empty   |
 | `P2P_DESTINATION_TTL`  | How long a payment destination accepts a first payment, e.g. `24h`. An unpaid destination is kept 7 days from issue, so a payment the sender broadcast itself after an error can still be spent; a paid one is kept 30 days, so a retry still works | `24h`   |
 | `P2P_MAX_SATOSHIS`     | Largest amount a destination may be issued for                                                                                  | `1000000000` |

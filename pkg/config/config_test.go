@@ -565,3 +565,36 @@ func TestLoad_P2PValues(t *testing.T) {
 		t.Error("zero cap must fail")
 	}
 }
+
+func TestLoad_ChaintracksURL(t *testing.T) {
+	t.Setenv("SERVER_PRIVATE_KEY", "01")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChaintracksURL != "" {
+		t.Errorf("default = %q, want unset", cfg.ChaintracksURL)
+	}
+
+	for _, bad := range []string{"http://chaintracks.example.com", "ftp://x", "not a url"} {
+		t.Setenv("CHAINTRACKS_URL", bad)
+		if _, err = Load(); err == nil || !strings.Contains(err.Error(), "CHAINTRACKS_URL") {
+			t.Errorf("CHAINTRACKS_URL=%q: err = %v, want a refusal", bad, err)
+		}
+	}
+
+	t.Setenv("CHAINTRACKS_URL", "http://localhost:8083")
+	if _, err = Load(); err != nil {
+		t.Errorf("http localhost must load: %v", err)
+	}
+
+	t.Setenv("CHAINTRACKS_URL", " https://broadcast.bsvblockchain.tech/chaintracks/ ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChaintracksURL != "https://broadcast.bsvblockchain.tech/chaintracks" {
+		t.Errorf("url = %q", cfg.ChaintracksURL)
+	}
+}

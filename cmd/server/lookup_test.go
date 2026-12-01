@@ -13,7 +13,9 @@ import (
 	"github.com/bsv-blockchain/go-message-box-server/internal/logger"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/config"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/handlers"
+	"github.com/bsv-blockchain/go-message-box-server/pkg/p2p"
 	mbstorage "github.com/bsv-blockchain/go-message-box-server/pkg/storage"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 )
 
 // emptyRegistry is a handle registry with nothing in it. The wiring under test
@@ -416,5 +418,16 @@ func TestP2PWiring(t *testing.T) {
 	got, err = newP2PWiring(cfg, emptyDestinations{})
 	if err != nil || got == nil || got.Broadcaster == nil || got.Verifier == nil || got.Parents == nil {
 		t.Errorf("wiring = %+v, %v; want every part set", got, err)
+	}
+}
+
+func TestChainTracker_PicksChaintracksWhenSet(t *testing.T) {
+	cfg := &config.Config{}
+	if _, ok := chainTracker(cfg, http.DefaultClient).(*chaintracker.WhatsOnChain); !ok {
+		t.Error("unset CHAINTRACKS_URL must keep WhatsOnChain")
+	}
+	cfg.ChaintracksURL = "https://broadcast.bsvblockchain.tech/chaintracks"
+	if _, ok := chainTracker(cfg, http.DefaultClient).(*p2p.Chaintracks); !ok {
+		t.Error("CHAINTRACKS_URL must select Chaintracks")
 	}
 }
