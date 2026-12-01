@@ -1,0 +1,165 @@
+package mongostore
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+
+	"github.com/bsv-blockchain/go-message-box-server/pkg/storage"
+)
+
+var _ storage.LiveBus = (*Store)(nil)
+
+// liveStores returns two stores on one database, as two instances of one
+// deployment would be: a has the schema applied, b connects to it as is.
+// It skips unless MONGO_TEST_URI points at a replica set.
+func liveStores(t *testing.T) (a, b *Store) {
+	t.Helper()
+	uri := os.Getenv("MONGO_TEST_URI")
+	if uri == "" {
+		t.Skip("MONGO_TEST_URI not set")
+	}
+	database := os.Getenv("MONGO_TEST_DATABASE")
+	if database == "" {
+		database = "messagebox_test"
+	}
+	a = newMongo(t, uri, database).(*Store)
+	var hello bson.M
+	if err := a.client.Database("admin").RunCommand(context.Background(), bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello["setName"] == nil {
+		t.Skip("MONGO_TEST_URI is not a replica set; change streams need one")
+	}
+	b, err := New(context.Background(), uri, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return a, b
+}
+
+// subscribe runs b.SubscribeLive until the test ends and returns its events.
+// It publishes warm-up events from a until one arrives, so the stream is known
+// to be open before the test's own publishes, and drains them.
+func subscribe(t *testing.T, a, b *Store) <-chan storage.LiveEvent {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	got := make(chan storage.LiveEvent, 64)
+	done := make(chan error, 1)
+	go func() { done <- b.SubscribeLive(ctx, func(e storage.LiveEvent) { got <- e }) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Errorf("SubscribeLive returned %v, want context.Canceled", err)
+		}
+	})
+
+	deadline := time.After(15 * time.Second)
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := a.PublishLive(ctx, storage.LiveEvent{Origin: "warmup"}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-got:
+			for {
+				select {
+				case <-got:
+				case <-time.After(500 * time.Millisecond):
+					return got
+				}
+			}
+		case <-tick.C:
+		case <-deadline:
+			t.Fatal("change stream never delivered a warm-up event")
+		}
+	}
+}
+
+// expectEvent returns the next event that is not a late warm-up.
+func expectEvent(t *testing.T, got <-chan storage.LiveEvent, within time.Duration) storage.LiveEvent {
+	t.Helper()
+	deadline := time.After(within)
+	for {
+		select {
+		case e := <-got:
+			if e.Origin == "warmup" {
+				continue
+			}
+			return e
+		case <-deadline:
+			t.Fatal("no live event")
+			return storage.LiveEvent{}
+		}
+	}
+}
+
+func TestLiveBus_Mongo_RoundTrip(t *testing.T) {
+	a, b := liveStores(t)
+	got := subscribe(t, a, b)
+
+	want := storage.LiveEvent{Origin: "inst-a", Sender: "bob", Recipient: "alice", MessageBox: "inbox", MessageID: "m-1", Body: "hi"}
+	if err := a.PublishLive(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	if e := expectEvent(t, got, 5*time.Second); e != want {
+		t.Fatalf("got %+v, want %+v", e, want)
+	}
+}
+
+// The client's operation timeout (opTimeout) must not end an idle stream: the
+// first event after a quiet spell longer than it still arrives.
+func TestLiveBus_Mongo_SurvivesIdle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out opTimeout")
+	}
+	a, b := liveStores(t)
+	got := subscribe(t, a, b)
+
+	time.Sleep(opTimeout + 2*time.Second)
+	if err := a.PublishLive(context.Background(), storage.LiveEvent{MessageID: "after-idle"}); err != nil {
+		t.Fatal(err)
+	}
+	if e := expectEvent(t, got, 5*time.Second); e.MessageID != "after-idle" {
+		t.Fatalf("got %+v, want after-idle", e)
+	}
+	if n := b.liveRestarts.Load(); n != 0 {
+		t.Fatalf("stream reopened %d times while idle; opTimeout is ending it", n)
+	}
+}
+
+func TestLiveBus_Mongo_TTLIndex(t *testing.T) {
+	a, _ := liveStores(t)
+	cur, err := a.db.Collection(liveEventsColl).Indexes().List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx []bson.M
+	if err := cur.All(context.Background(), &idx); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range idx {
+		if ttl, ok := i["expireAfterSeconds"]; ok {
+			if n, _ := ttl.(int32); time.Duration(n)*time.Second != liveEventTTL {
+				t.Fatalf("TTL %v, want %v", ttl, liveEventTTL)
+			}
+			return
+		}
+	}
+	t.Fatalf("no TTL index on %s: %v", liveEventsColl, idx)
+}
+
+func TestIsHistoryLost(t *testing.T) {
+	if !isHistoryLost(mongo.CommandError{Code: 286, Name: "ChangeStreamHistoryLost"}) {
+		t.Fatal("code 286 not treated as history lost")
+	}
+	if isHistoryLost(mongo.CommandError{Code: 6, Name: "HostUnreachable"}) {
+		t.Fatal("code 6 treated as history lost")
+	}
+}

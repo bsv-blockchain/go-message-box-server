@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -50,6 +51,10 @@ const opSet = "$set"
 type Store struct {
 	client *mongo.Client
 	db     *mongo.Database
+
+	// liveRestarts counts live event streams reopened after a failure (not
+	// the planned reopen at liveStreamLifetime).
+	liveRestarts atomic.Int64
 }
 
 // opTimeout bounds every operation the driver performs. Without it the driver
@@ -154,6 +159,11 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			{Keys: bson.D{{Key: "handle", Value: 1}}},
 			// The lapse sweep: earliest expiry first among rows not yet released.
 			{Keys: bson.D{{Key: "expiresAt", Value: 1}, {Key: "_id", Value: 1}}},
+		},
+		liveEventsColl: {
+			// Events are only streamed, never read back; drop them once no
+			// stream can still be catching up on them.
+			{Keys: bson.D{{Key: "createdAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(liveEventTTL / time.Second))},
 		},
 	}
 
