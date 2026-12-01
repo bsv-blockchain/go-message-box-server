@@ -162,6 +162,9 @@ func (f *fakeStore) tryRelease(r storage.HandleRelease) bool {
 	if rec == nil || rec.IdentityKey == nil {
 		return false
 	}
+	if r.Holder != nil && *rec.IdentityKey != *r.Holder {
+		return false
+	}
 	if r.Owner != nil {
 		if *rec.IdentityKey != *r.Owner || !rec.IssuedAt.Before(*r.IssuedAt) {
 			return false

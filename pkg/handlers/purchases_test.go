@@ -426,6 +426,53 @@ func TestSweep_ReleasesAfterGrace(t *testing.T) {
 	wantStatus(t, e.putPaid(key, "deggen", e.advance(time.Minute), p), 201, "")
 }
 
+// staleHandles answers GetHandle from a snapshot, as an instance would whose
+// read predates another instance's release and a new claim.
+type staleHandles struct {
+	storage.HandleStore
+
+	snapshot map[string]storage.HandleRecord
+}
+
+func (h staleHandles) GetHandle(ctx context.Context, handle string) (*storage.HandleRecord, error) {
+	if rec, ok := h.snapshot[handle]; ok {
+		return &rec, nil
+	}
+	return h.HandleStore.GetHandle(ctx, handle)
+}
+
+// With several instances sweeping, one may act on a read another has made
+// stale. Its release must not take the handle from whoever claimed it since.
+func TestSweep_StaleReadKeepsNewHolder(t *testing.T) {
+	e := newPurchaseEnv(t)
+	ctx := context.Background()
+	key := testKey(t)
+	other := testKey(t).PubKey().ToDERHex()
+	p, tx := e.appleSub("7101", iosLen6, 1)
+	wantStatus(t, e.putPaid(key, "deggen", e.now(), p), 201, "")
+	tx.Status = 2
+	e.apple.Put(tx)
+	wantStatus(t, e.appleNotify(tx, "EXPIRED"), 200, "")
+	e.set(tx.Expires.Add(grace + time.Hour))
+
+	before, err := e.store.GetHandle(ctx, "deggen")
+	if err != nil || before == nil {
+		t.Fatalf("handle before: %v %v", before, err)
+	}
+	// Meanwhile the handle changed hands.
+	e.store.mu.Lock()
+	e.store.handles["deggen"].IdentityKey = &other
+	e.store.mu.Unlock()
+	e.srv.handles = staleHandles{HandleStore: e.store, snapshot: map[string]storage.HandleRecord{"deggen": *before}}
+
+	if n, err := e.srv.SweepLapsedSubscriptions(ctx); err != nil || n != 0 {
+		t.Fatalf("sweep on a stale read: released %d, %v; want 0, nil", n, err)
+	}
+	if h := e.holder("deggen"); h != other {
+		t.Fatalf("holder %q, want the new owner %q", h, other)
+	}
+}
+
 func TestSweep_MissedRenewalKeepsHandle(t *testing.T) {
 	e := newPurchaseEnv(t)
 	ctx := context.Background()

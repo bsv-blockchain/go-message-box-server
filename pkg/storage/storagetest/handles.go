@@ -365,6 +365,37 @@ func RunHandleStoreTests(t *testing.T, newStore NewHandleStoreFunc) {
 		}
 	})
 
+	// A system release pinned to a holder applies only while that key holds the
+	// handle, so a release decided on a read that has since gone stale (another
+	// instance released it and someone claimed it back) cannot take the handle
+	// from its new owner.
+	t.Run("HolderPinnedRelease", func(t *testing.T) {
+		s := newStore(t)
+		mustClaim(t, s, claim("deggen", "degen", alice, "s1", handleT0), storage.ClaimCreated)
+		now := handleT0.Add(time.Hour)
+		a, b := alice, bob
+
+		if err := s.ReleaseHandle(ctx, storage.HandleRelease{Handle: "deggen", Holder: &b, ReleasedBy: carol, Now: now}); !errors.Is(err, storage.ErrHandleTaken) {
+			t.Fatalf("release pinned to another holder err = %v, want ErrHandleTaken", err)
+		}
+		if r, _ := s.GetHandle(ctx, "deggen"); !r.Active() || *r.IdentityKey != alice {
+			t.Fatalf("a release pinned to another holder touched the row: %+v", r)
+		}
+		if err := s.ReleaseHandle(ctx, storage.HandleRelease{Handle: "deggen", Holder: &a, Owner: &a, IssuedAt: &now, ReleasedBy: "owner", Now: now}); !errors.Is(err, storage.ErrInvalidRelease) {
+			t.Fatalf("release with both Holder and Owner err = %v, want ErrInvalidRelease", err)
+		}
+		if err := s.ReleaseHandle(ctx, storage.HandleRelease{Handle: "deggen", Holder: &a, ReleasedBy: carol, Now: now}); err != nil {
+			t.Fatalf("release pinned to the holder: %v", err)
+		}
+		rec, _ := s.GetHandle(ctx, "deggen")
+		if rec.Active() || rec.ReleasedBy == nil || *rec.ReleasedBy != carol || rec.LastIdentityKey != alice {
+			t.Errorf("released row = %+v", rec)
+		}
+		if err := s.ReleaseHandle(ctx, storage.HandleRelease{Handle: "deggen", Holder: &a, ReleasedBy: carol, Now: now}); !errors.Is(err, storage.ErrHandleNotFound) {
+			t.Fatalf("second pinned release err = %v, want ErrHandleNotFound", err)
+		}
+	})
+
 	t.Run("OperatorCooldownBindsTheRemovedKey", func(t *testing.T) {
 		s := newStore(t)
 		mustClaim(t, s, claim("deggen", "degen", alice, "s1", handleT0), storage.ClaimCreated)

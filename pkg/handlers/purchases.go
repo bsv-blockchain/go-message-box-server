@@ -453,8 +453,11 @@ func (s *Server) releaseLapsed(ctx context.Context, sub *storage.Subscription, n
 	if !paid && rec.Active() && *rec.IdentityKey == sub.IdentityKey {
 		// No cooldown: the lapsed subscriber may resubscribe and claim it back
 		// straight away, and so may anybody else.
-		err := s.handles.ReleaseHandle(ctx, storage.HandleRelease{Handle: sub.Handle, ReleasedBy: ReleasedBySubscription, Now: now})
-		if err != nil && !errors.Is(err, storage.ErrHandleNotFound) {
+		// Pinned to the subscriber: with several instances sweeping, rec may
+		// already be stale, and the handle released and claimed by someone else.
+		holder := sub.IdentityKey
+		err := s.handles.ReleaseHandle(ctx, storage.HandleRelease{Handle: sub.Handle, Holder: &holder, ReleasedBy: ReleasedBySubscription, Now: now})
+		if err != nil && !errors.Is(err, storage.ErrHandleNotFound) && !errors.Is(err, storage.ErrHandleTaken) {
 			return false, err
 		}
 		released = err == nil

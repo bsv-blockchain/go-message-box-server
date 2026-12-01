@@ -229,6 +229,9 @@ func (s *Store) ReleaseHandle(ctx context.Context, r storage.HandleRelease) erro
 	set := bson.M{fieldUpdatedAt: now(), "releasedAt": r.Now, "releasedBy": r.ReleasedBy}
 	unset := bson.M{fieldIdentityKey: "", "certificate": ""}
 
+	if r.Holder != nil {
+		filter[fieldIdentityKey] = *r.Holder
+	}
 	if r.Owner != nil {
 		// The tombstone is itself a certificate: it must come from the owner and
 		// be newer than the one on the row, and it becomes the value a later
