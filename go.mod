@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	firebase.google.com/go/v4 v4.23.0
 	github.com/bsv-blockchain/go-bsv-middleware v0.16.5
-	github.com/bsv-blockchain/go-sdk v1.7.8
+	github.com/bsv-blockchain/go-sdk v1.7.9
 	github.com/bsv-blockchain/go-wallet-toolbox v0.192.1
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/lib/pq v1.12.3
@@ -18,7 +18,7 @@ require (
 	github.com/zishang520/socket.io/servers/socket/v3 v3.0.6
 	github.com/zishang520/socket.io/v3 v3.0.6
 	go.mongodb.org/mongo-driver/v2 v2.10.1
-	google.golang.org/api v0.315.0
+	google.golang.org/api v0.316.0
 )
 
 require (
@@ -181,7 +181,7 @@ require (
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
 	github.com/mr-tron/base58 v1.3.0 // indirect
-	github.com/mrz1836/go-whatsonchain v1.3.1 // indirect
+	github.com/mrz1836/go-whatsonchain v1.4.0 // indirect
 	github.com/multiformats/go-base32 v0.1.0 // indirect
 	github.com/multiformats/go-base36 v0.2.0 // indirect
 	github.com/multiformats/go-multiaddr v0.16.1 // indirect
@@ -289,7 +289,7 @@ require (
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
