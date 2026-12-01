@@ -20,15 +20,23 @@ services:
   mongo:
     profiles: ["mongo"]
     image: mongo:9.0
+    # Single-node replica set: change streams (live delivery across instances)
+    # need one. The healthcheck initiates it on first boot.
+    command: ["--replSet", "rs0", "--bind_ip_all"]
     volumes:
       - mongo-data:/data/db
     ports:
       - "27017:27017"
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}).ok }"
       interval: 5s
-      timeout: 3s
-      retries: 5
+      timeout: 5s
+      retries: 10
 
   messagebox:
     build: .
@@ -42,7 +50,7 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-sql}
       DB_DRIVER: ${DB_DRIVER:-postgres}
       DB_SOURCE: postgres://messagebox:messagebox@postgres:5432/messagebox?sslmode=disable
-      MONGO_URI: mongodb://mongo:27017
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
       MONGO_DATABASE: messagebox
       BSV_NETWORK: mainnet
       WALLET_STORAGE_URL: https://store-us-1.bsvb.tech

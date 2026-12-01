@@ -2,12 +2,12 @@
 #  MongoDB Store Integration Tests
 #
 #  Purpose: Run the MongoDB storage backend (pkg/storage/mongostore) against a live
-#  MongoDB service container.
+#  MongoDB container.
 #
 #  The mongostore tests, including the storagetest conformance suite, skip when
 #  MONGO_TEST_URI is unset, so the GoFortress test suite (which has no MongoDB
-#  service) never exercises them. This workflow provisions mongo and sets the URI
-#  so they actually run.
+#  service) never exercises them. This workflow starts mongo as a single-node
+#  replica set (change streams need one) and sets the URI so they actually run.
 # ------------------------------------------------------------------------------------
 
 name: MongoDB Store
@@ -32,13 +32,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    services:
-      mongo:
-        image: mongo:8.2
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\")'" --health-interval 5s --health-timeout 3s --health-retries 5
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +44,20 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Start MongoDB (single-node replica set)
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8.2 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            docker exec mongo mongosh --quiet --eval 'db.adminCommand("ping").ok' && break
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --eval "rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]})"
+          for i in $(seq 1 30); do
+            [ "$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ] && break
+            sleep 2
+          done
+
       - name: Run MongoDB store tests
         env:
-          MONGO_TEST_URI: mongodb://localhost:27017
+          MONGO_TEST_URI: mongodb://localhost:27017/?replicaSet=rs0
         run: go test -race -count=1 ./pkg/storage/mongostore/...

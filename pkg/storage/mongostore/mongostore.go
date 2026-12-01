@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -41,6 +42,7 @@ const (
 	fieldMessageBox  = "messageBox"
 	fieldRecipient   = "recipient"
 	fieldUpdatedAt   = "updatedAt"
+	fieldCreatedAt   = "createdAt"
 )
 
 // opSet is the update operator every write here uses.
@@ -50,6 +52,13 @@ const opSet = "$set"
 type Store struct {
 	client *mongo.Client
 	db     *mongo.Database
+
+	// liveRestarts counts live event streams reopened after a failure (not
+	// the planned reopen at liveStreamLifetime).
+	liveRestarts atomic.Int64
+
+	// liveLifetime overrides liveStreamLifetime when set; tests shorten it.
+	liveLifetime time.Duration
 }
 
 // opTimeout bounds every operation the driver performs. Without it the driver
@@ -89,7 +98,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 	indexes := map[string][]mongo.IndexModel{
 		messagesColl: {
 			// ListMessages: equality on recipient and messageBox, then the sort.
-			{Keys: bson.D{{Key: fieldRecipient, Value: 1}, {Key: fieldMessageBox, Value: 1}, {Key: "createdAt", Value: 1}, {Key: fieldID, Value: 1}}},
+			{Keys: bson.D{{Key: fieldRecipient, Value: 1}, {Key: fieldMessageBox, Value: 1}, {Key: fieldCreatedAt, Value: 1}, {Key: fieldID, Value: 1}}},
 		},
 		permissionsColl: {
 			// Uniqueness, including the box-wide row: Mongo indexes null as a
@@ -103,8 +112,8 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			// order after the equality prefix or the whole page is sorted in
 			// memory, and one index per sort direction is needed because a
 			// compound index is only walkable forwards or fully reversed.
-			{Keys: bson.D{{Key: fieldRecipient, Value: 1}, {Key: fieldMessageBox, Value: 1}, {Key: "sender", Value: 1}, {Key: "createdAt", Value: 1}}},
-			{Keys: bson.D{{Key: fieldRecipient, Value: 1}, {Key: fieldMessageBox, Value: 1}, {Key: "sender", Value: 1}, {Key: "createdAt", Value: -1}}},
+			{Keys: bson.D{{Key: fieldRecipient, Value: 1}, {Key: fieldMessageBox, Value: 1}, {Key: "sender", Value: 1}, {Key: fieldCreatedAt, Value: 1}}},
+			{Keys: bson.D{{Key: fieldRecipient, Value: 1}, {Key: fieldMessageBox, Value: 1}, {Key: "sender", Value: 1}, {Key: fieldCreatedAt, Value: -1}}},
 		},
 		devicesColl: {
 			// Serves both device queries: ListDevices matches identityKey and
@@ -155,6 +164,9 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			// The lapse sweep: earliest expiry first among rows not yet released.
 			{Keys: bson.D{{Key: "expiresAt", Value: 1}, {Key: "_id", Value: 1}}},
 		},
+		// Events are only streamed, never read back; drop them once no stream
+		// can still be catching up on them.
+		liveEventsColl: {liveEventsIndex},
 	}
 
 	// Before the indexes: the unique one cannot be built while an identity's
@@ -218,7 +230,7 @@ func (s *Store) InsertMessage(ctx context.Context, m storage.NewMessage) error {
 func (s *Store) ListMessages(ctx context.Context, recipient, messageBox string) ([]storage.Message, error) {
 	cur, err := s.db.Collection(messagesColl).Find(ctx,
 		bson.M{fieldRecipient: recipient, fieldMessageBox: messageBox},
-		options.Find().SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: fieldID, Value: 1}}),
+		options.Find().SetSort(bson.D{{Key: fieldCreatedAt, Value: 1}, {Key: fieldID, Value: 1}}),
 	)
 	if err != nil {
 		return nil, err
@@ -266,7 +278,7 @@ func (s *Store) PageMessages(ctx context.Context, q storage.MessagePageQuery) ([
 
 	cur, err := s.db.Collection(messagesColl).Find(ctx, filter,
 		options.Find().
-			SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: fieldID, Value: 1}}).
+			SetSort(bson.D{{Key: fieldCreatedAt, Value: 1}, {Key: fieldID, Value: 1}}).
 			SetSkip(int64(q.Offset)).
 			SetLimit(int64(q.FetchLimit)),
 	)
@@ -347,7 +359,7 @@ func (s *Store) SetPermission(ctx context.Context, recipient string, sender *str
 	update := bson.M{
 		opSet: bson.M{"recipientFee": recipientFee, fieldUpdatedAt: ts},
 		"$setOnInsert": bson.M{
-			fieldRecipient: recipient, "sender": sender, fieldMessageBox: messageBox, "createdAt": ts,
+			fieldRecipient: recipient, "sender": sender, fieldMessageBox: messageBox, fieldCreatedAt: ts,
 		},
 	}
 	upsert := func() error {
@@ -376,7 +388,7 @@ func (s *Store) SetPermissionIfAbsent(ctx context.Context, recipient string, sen
 		permissionKey(recipient, sender, messageBox),
 		bson.M{"$setOnInsert": bson.M{
 			fieldRecipient: recipient, "sender": sender, fieldMessageBox: messageBox,
-			"recipientFee": recipientFee, "createdAt": ts, fieldUpdatedAt: ts,
+			"recipientFee": recipientFee, fieldCreatedAt: ts, fieldUpdatedAt: ts,
 		}},
 		options.UpdateOne().SetUpsert(true),
 	)
@@ -439,7 +451,7 @@ func (s *Store) ListPermissions(ctx context.Context, q storage.PermissionQuery) 
 	sort := bson.D{
 		{Key: fieldMessageBox, Value: 1},
 		{Key: "sender", Value: 1},
-		{Key: "createdAt", Value: createdAt},
+		{Key: fieldCreatedAt, Value: createdAt},
 	}
 
 	cur, err := coll.Find(ctx, filter, options.Find().
@@ -609,7 +621,7 @@ func (s *Store) RegisterDevice(ctx context.Context, d storage.NewDevice) (int64,
 		// identityKey and fcmToken come from the filter on insert, and the server
 		// assigns the ObjectID _id that deviceDoc.DocID explains.
 		"$setOnInsert": bson.M{
-			"createdAt":      ts,
+			fieldCreatedAt:   ts,
 			"registrationId": seq,
 		},
 	}

@@ -19,7 +19,8 @@
             "js-yaml": "^4.3.2"
         },
         "glob": "^14.0.2",
-        "minimatch": "^11.0.1"
+        "minimatch": "^11.0.8",
+        "ws": "^8.23.0"
     },
     "scripts": {
         "test": "jest --verbose",

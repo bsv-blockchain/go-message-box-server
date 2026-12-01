@@ -86,9 +86,15 @@ const (
 // the admin's identity key. Times arrive UTC truncated to milliseconds, as on a
 // claim: the tombstone's IssuedAt is the value a later claim is compared
 // against.
+//
+// Holder, which excludes Owner, pins a non-owner release to the key that holds
+// the handle: it applies only while that key still does, and otherwise fails
+// with ErrHandleTaken. A system release decided on an earlier read sets it, so
+// a read made stale by another instance cannot cost a new owner the handle.
 type HandleRelease struct {
 	Handle        string
 	Owner         *string
+	Holder        *string
 	IssuedAt      *time.Time
 	ReleasedBy    string
 	CooldownUntil *time.Time
@@ -99,6 +105,9 @@ type HandleRelease struct {
 // answer a caller's mistake the same way instead of each inventing a conflict
 // for it.
 func ValidateRelease(r HandleRelease) error {
+	if r.Owner != nil && r.Holder != nil {
+		return fmt.Errorf("%w: release of %s sets both Owner and Holder", ErrInvalidRelease, r.Handle)
+	}
 	if r.Owner == nil {
 		return nil
 	}
@@ -308,6 +317,9 @@ func DiagnoseRelease(ctx context.Context, r HandleReader, rel HandleRelease, cau
 		return ErrHandleNotFound
 	}
 	if rel.Owner != nil && *rec.IdentityKey != *rel.Owner {
+		return ErrHandleTaken
+	}
+	if rel.Holder != nil && *rec.IdentityKey != *rel.Holder {
 		return ErrHandleTaken
 	}
 	// The owner is right and the row is active, so the tombstone's issuedAt is

@@ -74,6 +74,14 @@ type Server struct {
 	// live pushes stored messages to joined sockets; nil until
 	// AttachWebSockets, and then never reassigned.
 	live *livesocket.Registry
+
+	// bus carries live pushes to the other instances that share the store;
+	// nil unless live delivery is on and the store is a storage.LiveBus. Set
+	// once in AttachWebSockets.
+	bus storage.LiveBus
+
+	// origin names this instance on the bus, so it skips its own events.
+	origin string
 }
 
 // NewServer creates instance of Server used by all handlers.

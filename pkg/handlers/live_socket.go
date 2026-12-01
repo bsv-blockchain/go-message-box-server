@@ -14,6 +14,7 @@ import (
 	"github.com/zishang520/socket.io/servers/socket/v3"
 
 	"github.com/bsv-blockchain/go-message-box-server/pkg/livesocket"
+	"github.com/bsv-blockchain/go-message-box-server/pkg/storage"
 )
 
 // replyTimeout bounds one signed reply to the socket that sent an event.
@@ -37,6 +38,9 @@ const maxRoomBytes = 66 + 1 + maxMessageBoxBytes
 // BRC-103 session for livesocket.DefaultResumeWindow (livesocket.SessionStore).
 func (s *Server) AttachWebSockets(io *socket.Server, reg *livesocket.Registry) {
 	s.live = reg
+	if bus, ok := s.Store.(storage.LiveBus); ok {
+		s.bus, s.origin = bus, newOrigin()
+	}
 	sessions := livesocket.NewSessionStore(livesocket.DefaultResumeWindow)
 	_ = io.On("connection", func(args ...any) {
 		sock, ok := args[0].(*socket.Socket)
@@ -298,9 +302,11 @@ func mustJSON(s string) json.RawMessage {
 }
 
 // announceStored pushes each stored copy of an unpaid send to the recipient's
-// joined sockets, off the request goroutine. A paid send is left to
-// listMessages, which internalizes the payment; the push carries no payment.
-// Only string bodies are pushed, as in the TypeScript server.
+// joined sockets, off the request goroutine. Each copy is also published on
+// the live bus, if the store has one, for the sockets on other instances. A
+// paid send is left to listMessages, which internalizes the payment; the push
+// carries no payment. Only string bodies are pushed, as in the TypeScript
+// server.
 func (s *Server) announceStored(ctx context.Context, sender, messageBox string, body json.RawMessage, paid bool, results []SendMessageResult) {
 	if s.live == nil || paid {
 		return
@@ -309,6 +315,10 @@ func (s *Server) announceStored(ctx context.Context, sender, messageBox string, 
 	if json.Unmarshal(body, &text) != nil {
 		return
 	}
+	// Published alongside the local push, not after it: a cross-region majority
+	// write must not delay local sockets, and a slow local socket must not
+	// delay the other instances.
+	go s.publishLive(ctx, sender, messageBox, text, results)
 	go func() {
 		for _, r := range results {
 			s.live.Deliver(ctx, sender, r.Recipient, messageBox, r.MessageID, text)
