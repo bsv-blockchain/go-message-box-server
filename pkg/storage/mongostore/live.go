@@ -106,7 +106,7 @@ func (s *Store) watchLive(parent context.Context, token *bson.Raw, fn func(stora
 		return err
 	}
 	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), opTimeout)
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), opTimeout)
 		defer cancel()
 		_ = cs.Close(closeCtx)
 	}()

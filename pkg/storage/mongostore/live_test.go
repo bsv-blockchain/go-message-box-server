@@ -2,6 +2,7 @@ package mongostore
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func subscribe(t *testing.T, a, b *Store) <-chan storage.LiveEvent {
 	go func() { done <- b.SubscribeLive(ctx, func(e storage.LiveEvent) { got <- e }) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != context.Canceled {
+		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Errorf("SubscribeLive returned %v, want context.Canceled", err)
 		}
 	})
