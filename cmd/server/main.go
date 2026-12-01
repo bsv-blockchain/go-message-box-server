@@ -246,7 +246,9 @@ func main() {
 		// Closed before server.Shutdown, which does not track upgraded
 		// connections and would otherwise wait out open long-polls.
 		busCtx, stopBus := context.WithCancel(context.Background())
-		closeLive = func() { stopBus(); io.Close(nil) }
+		busDone := make(chan struct{})
+		// Waits for the bus to stop before anything after it closes the store.
+		closeLive = func() { stopBus(); <-busDone; io.Close(nil) }
 		srv.AttachWebSockets(io, livesocket.NewRegistry(livesocket.Limits{
 			MaxConnections:            cfg.WebSocketMaxConnections,
 			MaxConnectionsPerIdentity: cfg.WebSocketMaxConnectionsPerIdentity,
@@ -258,7 +260,7 @@ func main() {
 		}))
 		// Pushes from other instances sharing the store; a no-op on a store
 		// without a live bus. It logs which of the two it is.
-		go srv.RunLiveBus(busCtx)
+		go func() { srv.RunLiveBus(busCtx); close(busDone) }()
 		top := http.NewServeMux()
 		top.Handle(livesocket.Path, io.ServeHandler(nil))
 		top.Handle("/", handler)

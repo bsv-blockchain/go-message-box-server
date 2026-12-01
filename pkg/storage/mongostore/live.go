@@ -38,6 +38,18 @@ const liveStreamLifetime = time.Hour
 // errStreamRecycled reports a stream closed at liveStreamLifetime, as planned.
 var errStreamRecycled = errors.New("live event stream reached its lifetime")
 
+// errStreamInvalidated reports a stream the server closed because
+// liveEventsColl was dropped or renamed, or its database dropped. Its resume
+// token points at that drop, so resuming from it would only be invalidated
+// again: the next stream starts from now.
+var errStreamInvalidated = errors.New("live event stream invalidated: " + liveEventsColl + " was dropped or renamed")
+
+// liveEventsIndex expires event documents after liveEventTTL.
+var liveEventsIndex = mongo.IndexModel{
+	Keys:    bson.D{{Key: fieldCreatedAt, Value: 1}},
+	Options: options.Index().SetExpireAfterSeconds(int32(liveEventTTL / time.Second)),
+}
+
 // codeChangeStreamHistoryLost is the server's error when a resume token has
 // fallen off the oplog.
 const codeChangeStreamHistoryLost = 286
@@ -97,10 +109,19 @@ func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) e
 		if !bytes.Equal(before, token) {
 			delay = liveRetryDelay // the stream had been working
 		}
-		if isHistoryLost(err) {
+		switch {
+		case errors.Is(err, errStreamInvalidated):
+			slog.Warn("live event stream invalidated; resuming from now", "error", err)
+			token = nil
+			// A drop took the TTL index with it, and the collection the next
+			// insert re-creates would otherwise keep events for good.
+			if _, ierr := s.db.Collection(liveEventsColl).Indexes().CreateOne(ctx, liveEventsIndex); ierr != nil {
+				slog.Warn("could not restore the live_events TTL index", "error", ierr)
+			}
+		case isHistoryLost(err):
 			slog.Warn("live event stream lost its resume point; resuming from now", "error", err)
 			token = nil
-		} else {
+		default:
 			slog.Warn("live event stream ended; reopening", "error", err, "in", delay)
 		}
 		select {
@@ -118,10 +139,15 @@ func nextLiveDelay(d time.Duration) time.Duration {
 }
 
 // watchLive streams inserts into liveEventsColl to fn until the stream fails
-// or ctx is done, keeping *token at the last event handled. It returns
-// errStreamRecycled once the stream has run for liveStreamLifetime.
+// or ctx is done, keeping *token at the stream's latest resume point. It
+// returns errStreamRecycled once the stream has run for liveStreamLifetime,
+// and errStreamInvalidated when the server closes it after a drop.
 func (s *Store) watchLive(parent context.Context, token *bson.Raw, fn func(storage.LiveEvent)) error {
-	ctx, cancel := context.WithTimeout(parent, liveStreamLifetime)
+	lifetime := liveStreamLifetime
+	if s.liveLifetime > 0 {
+		lifetime = s.liveLifetime
+	}
+	ctx, cancel := context.WithTimeout(parent, lifetime)
 	defer cancel()
 
 	opts := options.ChangeStream()
@@ -158,10 +184,24 @@ func (s *Store) watchLive(parent context.Context, token *bson.Raw, fn func(stora
 		}
 		*token = cs.ResumeToken()
 	}
+	// The driver keeps the resume token current on an idle stream too (the
+	// post-batch resume token), so the next stream resumes from where this one
+	// was, not from its last event or, with none yet, from now.
+	if t := cs.ResumeToken(); t != nil {
+		*token = t
+	}
 	if parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errStreamRecycled
 	}
-	return cs.Err()
+	if err := cs.Err(); err != nil {
+		return err
+	}
+	// Next ended with no error while ctx is live: the server closed the
+	// cursor, which it does only on an invalidate.
+	if parent.Err() == nil && cs.ID() == 0 {
+		return errStreamInvalidated
+	}
+	return nil
 }
 
 // isNotReplicaSet reports whether err means the server is standalone, so no

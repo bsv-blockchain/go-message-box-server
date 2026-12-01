@@ -56,6 +56,9 @@ type Store struct {
 	// liveRestarts counts live event streams reopened after a failure (not
 	// the planned reopen at liveStreamLifetime).
 	liveRestarts atomic.Int64
+
+	// liveLifetime overrides liveStreamLifetime when set; tests shorten it.
+	liveLifetime time.Duration
 }
 
 // opTimeout bounds every operation the driver performs. Without it the driver
@@ -161,11 +164,9 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			// The lapse sweep: earliest expiry first among rows not yet released.
 			{Keys: bson.D{{Key: "expiresAt", Value: 1}, {Key: "_id", Value: 1}}},
 		},
-		liveEventsColl: {
-			// Events are only streamed, never read back; drop them once no
-			// stream can still be catching up on them.
-			{Keys: bson.D{{Key: fieldCreatedAt, Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(liveEventTTL / time.Second))},
-		},
+		// Events are only streamed, never read back; drop them once no stream
+		// can still be catching up on them.
+		liveEventsColl: {liveEventsIndex},
 	}
 
 	// Before the indexes: the unique one cannot be built while an identity's

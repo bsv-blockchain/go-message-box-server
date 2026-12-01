@@ -3,6 +3,7 @@ package mongostore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -185,4 +186,97 @@ func TestNextLiveDelay(t *testing.T) {
 	if got := nextLiveDelay(liveRetryDelay); got != 2*liveRetryDelay {
 		t.Fatalf("second delay = %v, want %v", got, 2*liveRetryDelay)
 	}
+}
+
+// Dropping live_events invalidates every stream on it. A subscriber must come
+// back on the new collection rather than resume, forever, into the drop.
+func TestLiveBus_Mongo_RecoversFromDrop(t *testing.T) {
+	a, b := liveStores(t)
+	got := subscribe(t, a, b)
+	ctx := context.Background()
+
+	if err := a.db.Collection(liveEventsColl).Drop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(20 * time.Second)
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := a.PublishLive(ctx, storage.LiveEvent{MessageID: "after-drop"}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case e := <-got:
+			if e.MessageID == "after-drop" {
+				ttl, err := hasTTLIndex(ctx, a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !ttl {
+					t.Fatal("TTL index not restored on the re-created collection")
+				}
+				return
+			}
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("no event delivered in 20s after dropping %s; restarts=%d", liveEventsColl, b.liveRestarts.Load())
+		}
+	}
+}
+
+// The planned reopen at the stream's lifetime must not lose events published
+// around it, and is not a restart.
+func TestLiveBus_Mongo_RecycleIsLossless(t *testing.T) {
+	a, b := liveStores(t)
+	b.liveLifetime = time.Second
+	got := subscribe(t, a, b)
+	ctx := context.Background()
+
+	const n = 80 // 50 ms apart: about four recycles
+	for i := range n {
+		if err := a.PublishLive(ctx, storage.LiveEvent{MessageID: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	seen := map[string]bool{}
+	for len(seen) < n {
+		seen[expectEvent(t, got, 5*time.Second).MessageID] = true
+	}
+	if r := b.liveRestarts.Load(); r != 0 {
+		t.Fatalf("restarts = %d across planned recycles, want 0", r)
+	}
+}
+
+// An idle stream still moves its resume point (the post-batch resume token),
+// so a reopen resumes from where the stream was, not from its last event or
+// from "now".
+func TestWatchLive_AdvancesTokenWhenIdle(t *testing.T) {
+	a, _ := liveStores(t)
+	a.liveLifetime = 2 * time.Second
+	var token bson.Raw
+	err := a.watchLive(context.Background(), &token, func(storage.LiveEvent) { t.Error("no event expected") })
+	if !errors.Is(err, errStreamRecycled) {
+		t.Fatalf("watchLive = %v, want errStreamRecycled", err)
+	}
+	if token == nil {
+		t.Fatal("resume token not advanced on an idle stream")
+	}
+}
+
+func hasTTLIndex(ctx context.Context, s *Store) (bool, error) {
+	cur, err := s.db.Collection(liveEventsColl).Indexes().List(ctx)
+	if err != nil {
+		return false, err
+	}
+	var idx []bson.M
+	if err := cur.All(ctx, &idx); err != nil {
+		return false, err
+	}
+	for _, i := range idx {
+		if _, ok := i["expireAfterSeconds"]; ok {
+			return true, nil
+		}
+	}
+	return false, nil
 }
