@@ -164,3 +164,25 @@ func TestIsHistoryLost(t *testing.T) {
 		t.Fatal("code 6 treated as history lost")
 	}
 }
+
+func TestIsNotReplicaSet(t *testing.T) {
+	if !isNotReplicaSet(mongo.CommandError{Code: 40573, Name: "Location40573"}) {
+		t.Fatal("code 40573 not treated as a standalone server")
+	}
+	if isNotReplicaSet(mongo.CommandError{Code: 286}) {
+		t.Fatal("code 286 treated as a standalone server")
+	}
+}
+
+func TestNextLiveDelay(t *testing.T) {
+	d := liveRetryDelay
+	for range 10 {
+		d = nextLiveDelay(d)
+	}
+	if d != liveMaxRetryDelay {
+		t.Fatalf("delay after 10 failures = %v, want the cap %v", d, liveMaxRetryDelay)
+	}
+	if got := nextLiveDelay(liveRetryDelay); got != 2*liveRetryDelay {
+		t.Fatalf("second delay = %v, want %v", got, 2*liveRetryDelay)
+	}
+}

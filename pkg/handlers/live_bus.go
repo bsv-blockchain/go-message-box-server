@@ -45,7 +45,7 @@ func (s *Server) RunLiveBus(ctx context.Context) {
 		slog.Info("live delivery is local to this instance: the store has no live bus")
 		return
 	}
-	slog.Info("live delivery shared through the store", "origin", s.origin)
+	slog.Info("live delivery: subscribing to other instances' events through the store", "origin", s.origin)
 	err := s.bus.SubscribeLive(ctx, func(e storage.LiveEvent) {
 		if e.Origin == s.origin {
 			return

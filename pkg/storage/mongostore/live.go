@@ -1,6 +1,7 @@
 package mongostore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -21,8 +22,12 @@ const liveEventsColl = "live_events"
 // liveEventTTL is how long an event document is kept.
 const liveEventTTL = 10 * time.Minute
 
-// liveRetryDelay is the pause before a failed stream is reopened.
-const liveRetryDelay = time.Second
+// liveRetryDelay is the pause before a failed stream is first reopened; it
+// doubles on each failure in a row, up to liveMaxRetryDelay.
+const (
+	liveRetryDelay    = time.Second
+	liveMaxRetryDelay = time.Minute
+)
 
 // liveStreamLifetime bounds one change stream, which is then reopened from its
 // resume token. The bound is what keeps the client-wide opTimeout off the
@@ -36,6 +41,10 @@ var errStreamRecycled = errors.New("live event stream reached its lifetime")
 // codeChangeStreamHistoryLost is the server's error when a resume token has
 // fallen off the oplog.
 const codeChangeStreamHistoryLost = 286
+
+// codeChangeStreamNotReplicaSet is the server's error when $changeStream runs
+// on a standalone mongod.
+const codeChangeStreamNotReplicaSet = 40573
 
 type liveEventDoc struct {
 	Origin     string    `bson:"origin"`
@@ -63,30 +72,49 @@ func (s *Store) PublishLive(ctx context.Context, e storage.LiveEvent) error {
 
 // SubscribeLive implements storage.LiveBus. It reopens the stream after any
 // failure, resuming after the last event it handed on, or from now if the
-// server no longer has that point in its oplog.
+// server no longer has that point in its oplog. On a standalone server, which
+// has no change streams, it logs that once and waits for ctx: live delivery
+// then reaches only the instance that stored the message.
 func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) error {
 	var token bson.Raw
+	delay := liveRetryDelay
 	for {
+		before := token
 		err := s.watchLive(ctx, &token, fn)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if errors.Is(err, errStreamRecycled) {
+			delay = liveRetryDelay
 			continue
 		}
+		if isNotReplicaSet(err) {
+			slog.Error("live delivery is local to this instance: MongoDB change streams need a replica set", "error", err)
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		s.liveRestarts.Add(1)
+		if !bytes.Equal(before, token) {
+			delay = liveRetryDelay // the stream had been working
+		}
 		if isHistoryLost(err) {
 			slog.Warn("live event stream lost its resume point; resuming from now", "error", err)
 			token = nil
 		} else {
-			slog.Warn("live event stream ended; reopening", "error", err)
+			slog.Warn("live event stream ended; reopening", "error", err, "in", delay)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(liveRetryDelay):
+		case <-time.After(delay):
 		}
+		delay = nextLiveDelay(delay)
 	}
+}
+
+// nextLiveDelay doubles d, up to liveMaxRetryDelay.
+func nextLiveDelay(d time.Duration) time.Duration {
+	return min(2*d, liveMaxRetryDelay)
 }
 
 // watchLive streams inserts into liveEventsColl to fn until the stream fails
@@ -134,6 +162,13 @@ func (s *Store) watchLive(parent context.Context, token *bson.Raw, fn func(stora
 		return errStreamRecycled
 	}
 	return cs.Err()
+}
+
+// isNotReplicaSet reports whether err means the server is standalone, so no
+// change stream will ever open.
+func isNotReplicaSet(err error) bool {
+	var se mongo.ServerError
+	return errors.As(err, &se) && se.HasErrorCode(codeChangeStreamNotReplicaSet)
 }
 
 // isHistoryLost reports whether err means the resume token is no longer in the

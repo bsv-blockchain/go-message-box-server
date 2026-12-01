@@ -331,7 +331,7 @@ The SQL backend keeps the original relational shape, including the `messageBox` 
 <summary><strong><code>Running Several Instances</code></strong></summary>
 <br/>
 
-Live delivery (`ENABLE_WEBSOCKETS=true`) pushes a stored message to the recipient's joined sockets. With `STORAGE_BACKEND=mongo` it reaches sockets on **every** instance sharing the database. Each instance publishes its pushes to a `live_events` collection, whose documents expire after 10 minutes, and watches that collection with one change stream. An instance skips its own events, because it has already pushed them to its own sockets. So the instance that took the send pushes at once, and the others push once the event is majority-committed. With the SQL backends, pushes reach only the instance that stored the message. Startup logs say which mode is running.
+Live delivery (`ENABLE_WEBSOCKETS=true`) pushes a stored message to the recipient's joined sockets. With `STORAGE_BACKEND=mongo` it reaches sockets on **every** instance sharing the database. Each instance publishes its pushes to a `live_events` collection, whose documents expire after 10 minutes, and watches that collection with one change stream. An instance skips its own events, because it has already pushed them to its own sockets. So the instance that took the send pushes at once, and the others push once the event is majority-committed. With the SQL backends, or a standalone (non-replica-set) MongoDB, pushes reach only the instance that stored the message. Startup logs say which mode is running; a standalone MongoDB logs one error saying so.
 
 Requirements and limits for more than one instance:
 
