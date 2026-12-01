@@ -96,9 +96,18 @@ func newP2PWiring(cfg *config.Config, store any) (*p2pWiring, error) {
 	return &p2pWiring{
 		Store:       dests,
 		Broadcaster: p2p.NewArcade(cfg.BroadcasterURL, cfg.BroadcasterAPIKey, client),
-		Verifier:    p2p.NewSPV(chaintracker.NewWhatsOnChain(chaintracker.MainNet, cfg.WOCAPIKey, chaintracker.WithHTTPClient(client))),
+		Verifier:    p2p.NewSPV(chainTracker(cfg, client)),
 		Parents:     p2p.NewWhatsOnChain(cfg.WOCAPIKey, nil),
 	}, nil
+}
+
+// chainTracker is the block-header source for SPV: Chaintracks when
+// CHAINTRACKS_URL is set, else WhatsOnChain.
+func chainTracker(cfg *config.Config, client *http.Client) chaintracker.ChainTracker {
+	if cfg.ChaintracksURL != "" {
+		return p2p.NewChaintracks(cfg.ChaintracksURL, client)
+	}
+	return chaintracker.NewWhatsOnChain(chaintracker.MainNet, cfg.WOCAPIKey, chaintracker.WithHTTPClient(client))
 }
 
 // mountP2P turns the paymail receive routes on and returns their handler, or

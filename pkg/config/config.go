@@ -56,8 +56,11 @@ type Config struct {
 	P2PDestinationTTL time.Duration
 	P2PMaxSatoshis    uint64
 	WOCAPIKey         string
-	PaymailAvatarURL  string
-	P2PRatePerMin     int
+	// ChaintracksURL, when set, is the Chaintracks server SPV uses for block
+	// headers in place of WhatsOnChain. No trailing slash.
+	ChaintracksURL   string
+	PaymailAvatarURL string
+	P2PRatePerMin    int
 	// P2PVerifyConcurrency caps SPV verifications that run at once.
 	P2PVerifyConcurrency int
 	HandleCooldown       time.Duration
@@ -203,6 +206,7 @@ func loadP2P(cfg *Config) error {
 	cfg.BroadcasterURL = strings.TrimRight(strings.TrimSpace(os.Getenv("BROADCASTER_URL")), "/")
 	cfg.BroadcasterAPIKey = strings.TrimSpace(os.Getenv("BROADCASTER_API_KEY"))
 	cfg.WOCAPIKey = strings.TrimSpace(os.Getenv("WOC_API_KEY"))
+	cfg.ChaintracksURL = strings.TrimRight(strings.TrimSpace(os.Getenv("CHAINTRACKS_URL")), "/")
 	cfg.PaymailAvatarURL = strings.TrimSpace(os.Getenv("PAYMAIL_AVATAR_URL"))
 	// Unlike LOOKUP_RATE_PER_MIN this has no off switch: it is the only
 	// control in front of the payment routes, so zero or a typo keeps the default.
@@ -243,6 +247,18 @@ func loadP2P(cfg *Config) error {
 		local := host == "localhost" || host == "127.0.0.1" || host == "::1"
 		if u.Scheme != "https" && (u.Scheme != "http" || !local) {
 			return fmt.Errorf("BROADCASTER_URL must be https (http only for localhost), got %q", cfg.BroadcasterURL)
+		}
+	}
+	if cfg.ChaintracksURL != "" {
+		u, err := url.Parse(cfg.ChaintracksURL)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("CHAINTRACKS_URL %q is not a valid URL", cfg.ChaintracksURL)
+		}
+		// SPV trusts these merkle roots, so plain http is for loopback only.
+		host := u.Hostname()
+		local := host == "localhost" || host == "127.0.0.1" || host == "::1"
+		if u.Scheme != "https" && (u.Scheme != "http" || !local) {
+			return fmt.Errorf("CHAINTRACKS_URL must be https (http only for localhost), got %q", cfg.ChaintracksURL)
 		}
 	}
 	if cfg.P2PReceiveEnabled {
