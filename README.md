@@ -323,6 +323,23 @@ The SQL backend keeps the original relational shape, including the `messageBox` 
 
 `storage.MessagePager` is an optional extension a backend may implement to answer `POST /listMessages` pagination directly instead of the handler paging in memory over `ListMessages`'s full result. It is not part of `storage.Store` (adding a required method there would break any external `Store` implementation plugged in against this package), so the handler type-asserts for it and falls back to correct, if less efficient, in-memory pagination when a backend does not implement it. Both bundled backends (SQLite/PostgreSQL and MongoDB) implement it.
 
+`storage.LiveBus` is a second optional extension, found the same way: it carries live pushes between server instances that share the backend. Only MongoDB implements it; see **Running Several Instances**.
+
+</details>
+
+<details>
+<summary><strong><code>Running Several Instances</code></strong></summary>
+<br/>
+
+Live delivery (`ENABLE_WEBSOCKETS=true`) pushes a stored message to the recipient's joined sockets. With `STORAGE_BACKEND=mongo` it reaches sockets on **every** instance sharing the database. Each instance publishes its pushes to a `live_events` collection, whose documents expire after 10 minutes, and watches that collection with one change stream. An instance skips its own events, because it has already pushed them to its own sockets. So the instance that took the send pushes at once, and the others push once the event is majority-committed. With the SQL backends, pushes reach only the instance that stored the message. Startup logs say which mode is running.
+
+Requirements and limits for more than one instance:
+
+- **MongoDB must be a replica set.** Atlas always is. `docker compose --profile mongo` runs a single-node `rs0`; to connect from the host, add `?directConnection=true`.
+- **Clients need affinity to one instance.** Socket.IO long-polling and BRC-103 sessions are held in memory, so a load balancer must keep each client on one instance, using cookie or source affinity.
+- **Rate limits are per instance** (see `LOOKUP_RATE_PER_MIN`): N instances allow N times the configured rate.
+- **A missed live event costs only the push.** If the change stream is down longer than the resume window, the event is lost, but the message is stored, so `listMessages` and FCM still deliver it.
+
 </details>
 
 <details>
