@@ -356,7 +356,9 @@ go run ./cmd/migrate-sql-to-mongo ... -apply                        # write
 ```
 
 - **Dry run by default.** Without `-apply` it only reads both sides and prints, per record kind, how many it would insert, how many are already there unchanged, and how many conflict. It writes nothing to MongoDB, not even indexes.
-- **Never overwrites.** A message whose ID exists, or a permission whose (recipient, sender, box) exists, is "same" when it matches and a conflict when it does not; MongoDB's record is kept either way. A device already registered for the same (identity key, token) is left as it is. Running it again inserts nothing.
+- **Never overwrites.** A message whose ID exists, or a permission whose (recipient, sender, box) exists, is "same" when it matches and a conflict when it does not; MongoDB's record is kept either way. A device already registered for the same (identity key, token) is left as it is, including one in a document of the release before `fcmToken` existed, which the server backfills at boot and a dry run does not. Running it again inserts nothing.
+- **Duplicate box-wide permissions in the source.** `UNIQUE(recipient, sender, message_box)` does not constrain a NULL sender, so older servers could store the same box-wide permission twice. The row with the lowest `id` is imported (the one the SQL server reads on SQLite; on PostgreSQL its lookup has no `ORDER BY`), and each other row is reported as `duplicate in source`. These do not count as conflicts or change the exit status.
+- **Memory.** Every source record, including the body of every message still in a box, is read into memory before anything is written. Size the host running it for the source's `messages` table.
 - **One snapshot.** The source is read in one transaction, read-only and repeatable-read on PostgreSQL.
 - **Stop writes to the source first** (scale its server to 0), so nothing lands after the snapshot.
 - **Exit status:** 0 with no conflicts, 2 when a message or permission conflicts (everything else is still imported), 1 on error. The report names records by short IDs and key prefixes, never by their contents.
