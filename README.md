@@ -351,7 +351,7 @@ Requirements and limits for more than one instance:
 ```bash
 go run ./cmd/migrate-sql-to-mongo \
   -source-driver postgres -source-dsn "$SOURCE_DSN" \
-  -mongo-uri "$MONGO_URI" -mongo-database messagebox_mainnet        # dry run
+  -mongo-uri "$MONGO_URI" -mongo-database messagebox                # dry run
 go run ./cmd/migrate-sql-to-mongo ... -apply                        # write
 ```
 

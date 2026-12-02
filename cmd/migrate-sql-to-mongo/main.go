@@ -11,7 +11,7 @@
 // prints what it would do. The source is read in one read-only transaction.
 //
 //	migrate-sql-to-mongo -source-driver postgres -source-dsn "$SOURCE_DSN" \
-//	  -mongo-uri "$MONGO_URI" -mongo-database messagebox_mainnet [-apply]
+//	  -mongo-uri "$MONGO_URI" -mongo-database messagebox [-apply]
 //
 // Exit status: 0 when nothing conflicts, 2 when a message or permission
 // conflicts (the rest is still imported), 1 on error.
