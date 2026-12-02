@@ -343,6 +343,27 @@ Requirements and limits for more than one instance:
 </details>
 
 <details>
+<summary><strong><code>Moving from SQL to MongoDB</code></strong></summary>
+<br/>
+
+`cmd/migrate-sql-to-mongo` copies a server's records from its SQL database (PostgreSQL or SQLite, in this server's schema) into a MongoDB one: messages, permissions and device registrations, with their original timestamps. Delivery fees are server configuration: it compares and reports them, and never writes one. Paymail data (handles, subscriptions, P2P destinations) only ever exists on MongoDB, so there is none to move.
+
+```bash
+go run ./cmd/migrate-sql-to-mongo \
+  -source-driver postgres -source-dsn "$SOURCE_DSN" \
+  -mongo-uri "$MONGO_URI" -mongo-database messagebox_mainnet        # dry run
+go run ./cmd/migrate-sql-to-mongo ... -apply                        # write
+```
+
+- **Dry run by default.** Without `-apply` it only reads both sides and prints, per record kind, how many it would insert, how many are already there unchanged, and how many conflict. It writes nothing to MongoDB, not even indexes.
+- **Never overwrites.** A message whose ID exists, or a permission whose (recipient, sender, box) exists, is "same" when it matches and a conflict when it does not; MongoDB's record is kept either way. A device already registered for the same (identity key, token) is left as it is. Running it again inserts nothing.
+- **One snapshot.** The source is read in one transaction, read-only and repeatable-read on PostgreSQL.
+- **Stop writes to the source first** (scale its server to 0), so nothing lands after the snapshot.
+- **Exit status:** 0 with no conflicts, 2 when a message or permission conflicts (everything else is still imported), 1 on error. The report names records by short IDs and key prefixes, never by their contents.
+
+</details>
+
+<details>
 <summary><strong><code>Devices & Push Notifications</code></strong></summary>
 <br/>
 
