@@ -307,3 +307,67 @@ func checkMongo(t *testing.T, uri string, readOnly bool, src *sql.DB) {
 		t.Errorf("second apply %+v: want the imported records counted as same", again)
 	}
 }
+
+// A timestamp written with a zone offset, as servers did through time.Now(),
+// keeps its instant: it is converted to UTC, not relabelled as UTC.
+func TestMigrate_OffsetTimestampKeepsItsInstant(t *testing.T) {
+	src := newSource(t)
+	if _, err := src.ExecContext(context.Background(),
+		`UPDATE messages SET created_at = '2024-06-01 12:00:00+02:00' WHERE messageId = 'm-1'`); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeImporter{answer: mongostore.ImportInserted}
+	if _, err := migrate(context.Background(), src, false, f, false); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2024, 6, 1, 10, 0, 0, 0, time.UTC)
+	for _, m := range f.messages {
+		if m.MessageID != "m-1" {
+			continue
+		}
+		if !m.CreatedAt.Equal(want) || m.CreatedAt.Location() != time.UTC {
+			t.Errorf("createdAt %v, want %v", m.CreatedAt, want)
+		}
+		return
+	}
+	t.Fatal("m-1 not migrated")
+}
+
+// A box-wide permission stored twice in the source, which UNIQUE does not
+// prevent for a NULL sender, is imported once from its lowest-id row. The
+// other is reported as a duplicate in the source, not as a target conflict.
+func TestMigrate_DuplicateBoxWidePermission(t *testing.T) {
+	src := newSource(t)
+	now := time.Now().UTC()
+	if _, err := src.ExecContext(context.Background(),
+		`INSERT INTO message_permissions (recipient, sender, message_box, recipient_fee, created_at, updated_at)
+		 VALUES (?, NULL, 'payment_inbox', 7, ?, ?)`, alice, now, now); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeImporter{answer: mongostore.ImportInserted}
+	r, err := migrate(context.Background(), src, false, f, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boxWide []storage.Permission
+	for _, p := range f.perms {
+		if p.Sender == nil {
+			boxWide = append(boxWide, p)
+		}
+	}
+	if len(boxWide) != 1 || boxWide[0].RecipientFee != 0 {
+		t.Fatalf("box-wide permissions imported %+v: want only the first row, fee 0", boxWide)
+	}
+	if r.Permissions.Insert != 2 || r.conflicts() != 0 || len(r.Duplicates) != 1 {
+		t.Fatalf("report %+v", r)
+	}
+	var out bytes.Buffer
+	r.write(&out, false)
+	if !strings.Contains(out.String(), "duplicate in source: permission 02aaaaaaaaaa…/*/payment_inbox") ||
+		!strings.Contains(out.String(), "fee 7") {
+		t.Errorf("report does not name the duplicate:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "conflict: permission") {
+		t.Errorf("duplicate reported as a target conflict:\n%s", out.String())
+	}
+}

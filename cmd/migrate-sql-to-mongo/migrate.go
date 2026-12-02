@@ -41,6 +41,9 @@ func (t *tally) add(out mongostore.ImportOutcome, key string) {
 // report is the outcome of one run.
 type report struct {
 	Messages, Permissions, Devices, Fees tally
+	// Duplicates names the box-wide permissions the source holds more than
+	// once, which were skipped: see dedupeBoxWide.
+	Duplicates []string
 }
 
 // conflicts counts the conflicts that leave the target without a source
@@ -69,6 +72,9 @@ func (r report) write(w io.Writer, apply bool) {
 			_, _ = fmt.Fprintf(w, "conflict: %s %s (target kept)\n", row.name, k)
 		}
 	}
+	for _, k := range r.Duplicates {
+		_, _ = fmt.Fprintf(w, "duplicate in source: permission %s\n", k)
+	}
 	for _, k := range r.Fees.Conflicts {
 		_, _ = fmt.Fprintf(w, "fee differs: %s\n", k)
 	}
@@ -88,11 +94,13 @@ func stamp(t sql.NullTime, fallback time.Time) time.Time {
 	if !t.Valid {
 		return fallback.UTC()
 	}
-	// SQL timestamps carry no zone: the server wrote them in its own, which in
-	// the container is UTC. Reinterpret the wall clock as UTC rather than
-	// converting, so a driver's local-zone default cannot shift them.
-	w := t.Time
-	return time.Date(w.Year(), w.Month(), w.Day(), w.Hour(), w.Minute(), w.Second(), w.Nanosecond(), time.UTC)
+	// The drivers hand back the instant: mattn/go-sqlite3 parses a text
+	// timestamp's offset (servers that wrote time.Now() stored one, such as
+	// "2024-06-01 12:00:00+02:00") and may return it in a local zone when the
+	// DSN sets _loc; lib/pq returns a zoneless TIMESTAMP in a zero-offset
+	// zone. Converting keeps that instant in every case. Relabelling the wall
+	// clock as UTC instead would shift any value not already at offset zero.
+	return t.Time.UTC()
 }
 
 // migrate copies every message, permission and device from src, a database in
@@ -133,16 +141,13 @@ func migrate(ctx context.Context, src *sql.DB, readOnly bool, dst importer, appl
 		}
 		r.Messages.add(out, short(m.MessageID))
 	}
+	perms, r.Duplicates = dedupeBoxWide(perms)
 	for _, p := range perms {
 		out, ierr := dst.ImportPermission(ctx, p, apply)
 		if ierr != nil {
 			return r, fmt.Errorf("permission for %s: %w", short(p.Recipient), ierr)
 		}
-		sender := "*"
-		if p.Sender != nil {
-			sender = short(*p.Sender)
-		}
-		r.Permissions.add(out, fmt.Sprintf("%s/%s/%s", short(p.Recipient), sender, p.MessageBox))
+		r.Permissions.add(out, permissionName(p))
 	}
 	for _, d := range devs {
 		out, ierr := dst.ImportDevice(ctx, d, apply)
@@ -200,6 +205,46 @@ func readMessages(ctx context.Context, tx *sql.Tx, now time.Time) ([]mongostore.
 		msgs = append(msgs, m)
 	}
 	return msgs, rows.Err()
+}
+
+// permissionName names a permission in the report by its key, shortened.
+func permissionName(p storage.Permission) string {
+	sender := "*"
+	if p.Sender != nil {
+		sender = short(*p.Sender)
+	}
+	return fmt.Sprintf("%s/%s/%s", short(p.Recipient), sender, p.MessageBox)
+}
+
+// dedupeBoxWide keeps one box-wide permission per (recipient, box) and names
+// the rest. UNIQUE(recipient, sender, message_box) does not constrain a NULL
+// sender, so code from before sqlstore's box-wide lock could store the same
+// box-wide permission twice; MongoDB's key allows one. perms is in id order
+// and the first, the lowest id, is kept: the row sqlstore's GetPermission
+// returns on SQLite, whose unique index orders equal keys by rowid. On
+// PostgreSQL that query has no ORDER BY, so which row the server read was the
+// planner's choice. The skipped rows are reported, not counted as conflicts:
+// they never reach the target.
+func dedupeBoxWide(perms []storage.Permission) ([]storage.Permission, []string) {
+	type key struct{ recipient, box string }
+	kept := map[key]int{} // fee of the row kept
+	var out []storage.Permission
+	var dups []string
+	for _, p := range perms {
+		if p.Sender != nil {
+			out = append(out, p)
+			continue
+		}
+		k := key{p.Recipient, p.MessageBox}
+		fee, seen := kept[k]
+		if !seen {
+			kept[k] = p.RecipientFee
+			out = append(out, p)
+			continue
+		}
+		dups = append(dups, fmt.Sprintf("%s: a second box-wide row (fee %d) skipped; the first row's fee %d is imported", permissionName(p), p.RecipientFee, fee))
+	}
+	return out, dups
 }
 
 // readPermissions reads every permission. A NULL sender is the box-wide
