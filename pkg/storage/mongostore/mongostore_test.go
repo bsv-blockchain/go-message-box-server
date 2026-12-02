@@ -764,3 +764,43 @@ func TestP2PDestinationConformance_Mongo(t *testing.T) {
 		return newMongo(t, uri, database).(*Store)
 	})
 }
+
+// ImportDevice counts a registration held by a document of the previous
+// release, keyed by the token and without fcmToken, as already there. A dry
+// run of the importer meets such documents because it skips EnsureSchema, so
+// nothing has backfilled them.
+func TestImportDevice_MatchesLegacyDocument(t *testing.T) {
+	uri := os.Getenv("MONGO_TEST_URI")
+	if uri == "" {
+		t.Skip("MONGO_TEST_URI not set")
+	}
+	database := os.Getenv("MONGO_TEST_DATABASE")
+	if database == "" {
+		database = "messagebox_test"
+	}
+
+	ctx := context.Background()
+	s := newMongoBare(t, uri, database)
+	const alice, bob = "02alice", "03bob"
+	ts := now()
+	if _, err := s.db.Collection(devicesColl).InsertOne(ctx, bson.M{
+		"_id": "legacy-tok", "identityKey": alice, "deviceId": nil, "platform": nil,
+		"active": true, "createdAt": ts, "updatedAt": ts, "lastUsed": ts,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, apply := range []bool{false, true} {
+		out, err := s.ImportDevice(ctx, storage.Device{IdentityKey: alice, FCMToken: "legacy-tok", Active: true, CreatedAt: ts, UpdatedAt: ts}, apply)
+		if err != nil || out != ImportSame {
+			t.Errorf("apply=%v: alice's legacy registration: %v, %v; want ImportSame", apply, out, err)
+		}
+	}
+	// The same token under another identity is a registration of its own.
+	if out, err := s.ImportDevice(ctx, storage.Device{IdentityKey: bob, FCMToken: "legacy-tok", Active: true, CreatedAt: ts, UpdatedAt: ts}, false); err != nil || out != ImportInserted {
+		t.Errorf("bob's registration of the token: %v, %v; want ImportInserted", out, err)
+	}
+	if n, err := s.db.Collection(devicesColl).CountDocuments(ctx, bson.M{}); err != nil || n != 1 {
+		t.Errorf("%d device documents, %v: want the legacy one alone", n, err)
+	}
+}
