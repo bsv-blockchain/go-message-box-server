@@ -145,9 +145,15 @@ func (s *Store) ImportPermission(ctx context.Context, p storage.Permission, appl
 // already registered: then it is ImportSame and the registration here, which
 // is the newer source of truth, is kept. The new registration gets this
 // store's next registration ID; d.ID is the other backend's and is dropped.
+//
+// The pair also matches a document of the previous release, keyed by the
+// token and still without fcmToken: a dry run skips EnsureSchema, so nothing
+// has backfilled those, and an apply can meet one a replica of that release
+// wrote since. Either way the token is registered for the identity already.
 func (s *Store) ImportDevice(ctx context.Context, d storage.Device, apply bool) (ImportOutcome, error) {
 	coll := s.db.Collection(devicesColl)
-	byPair := bson.M{fieldIdentityKey: d.IdentityKey, "fcmToken": d.FCMToken}
+	byPair := byToken(d.FCMToken)
+	byPair[fieldIdentityKey] = d.IdentityKey
 	n, err := coll.CountDocuments(ctx, byPair)
 	if err != nil {
 		return 0, err
