@@ -25,7 +25,10 @@ type LookupConfig struct {
 }
 
 const (
-	searchLimit      = 10
+	searchLimit = 10
+	// searchMinLength is the shortest query that searches by prefix and
+	// skeleton. A shorter one (a single character) asks for that exact handle
+	// only: one-character handles are sold, and their owners must be found.
 	searchMinLength  = 2
 	substringMinimum = 3
 	maxQueryLength   = 32
@@ -255,7 +258,7 @@ func (s *Server) normaliseQuery(q string) (string, bool) {
 		}
 		q = local
 	}
-	if len(q) < searchMinLength || len(q) > maxQueryLength || !queryRE.MatchString(q) {
+	if q == "" || len(q) > maxQueryLength || !queryRE.MatchString(q) {
 		return "", false
 	}
 	return q, true
@@ -289,6 +292,10 @@ func (s *Server) search(ctx context.Context, q string) ([]string, error) {
 	}
 	if exact.Active() {
 		add(*exact)
+	}
+	// Too short to search around: the exact handle, or nothing.
+	if len(q) < searchMinLength {
+		return certs, nil
 	}
 	for _, m := range searchTiers(q) {
 		if len(certs) >= searchLimit {

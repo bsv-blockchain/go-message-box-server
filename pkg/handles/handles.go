@@ -9,6 +9,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // BRFC ids of the two capabilities this server publishes. BRFCID derives them.
@@ -74,8 +75,15 @@ var (
 	singleFold = strings.NewReplacer("0", "o", "1", "l", "i", "l", "5", "s", "2", "z", "8", "b")
 )
 
+// shortSkeleton is the longest folded handle that keeps its repeated
+// characters. At that length a repeat is plain to see (a, aa and aaa are three
+// handles, and the most expensive ones), so it does not make a look-alike.
+const shortSkeleton = 3
+
 // Skeleton folds s to the form under which look-alike handles collide. It
 // accepts any string, including a partial search query, and may return "".
+// Runs of one character fold to one (deggen is degen), except in a skeleton
+// of shortSkeleton characters or fewer, which keeps them.
 // It is a fold, not a sanitizer: every character it does not fold away is
 // preserved, so a caller that builds a regex from the result must escape it
 // with regexp.QuoteMeta first. Folding is ASCII-only, so a non-ASCII query
@@ -86,10 +94,11 @@ func Skeleton(s string) string {
 	s = separators.Replace(s)
 	s = multiFold.Replace(s)
 	s = singleFold.Replace(s)
+	keepRuns := utf8.RuneCountInString(s) <= shortSkeleton
 	var b strings.Builder
 	var last rune = -1
 	for _, r := range s {
-		if r != last {
+		if keepRuns || r != last {
 			b.WriteRune(r)
 		}
 		last = r

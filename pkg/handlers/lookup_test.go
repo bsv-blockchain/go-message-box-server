@@ -287,7 +287,7 @@ func TestPutHandle_Rejects(t *testing.T) {
 
 func TestSearch(t *testing.T) {
 	e := newLookupEnv(t)
-	for _, h := range []string{"deggen", "deg", "degas", "a_deg", "d3gx", "zed"} {
+	for _, h := range []string{"deggen", "deg", "degas", "a_deg", "d3gx", "zed", "x", "xy"} {
 		wantStatus(t, e.put(testKey(t), h, e.now(), nil), 201, "")
 	}
 	for i := 0; i < 12; i++ {
@@ -324,7 +324,11 @@ func TestSearch(t *testing.T) {
 	eq("skeleton fold", search("d.e.g.g.e.n"), []string{"deggen"})
 	eq("lookalike digits", search("z3d"), []string{})
 	eq("fold 2->z", search("2ed"), []string{"zed"})
-	eq("too short", search("d"), []string{})
+	// One character asks for that exact handle and nothing around it: d is
+	// nobody's, so deg and its neighbors are not offered either.
+	eq("one character, held", search("x"), []string{"x"})
+	eq("one character, with domain", search("X@example.com"), []string{"x"})
+	eq("one character, not held", search("d"), []string{})
 	eq("other domain", search("deg@evil.com"), []string{})
 	// A domain still being typed is a prefix of ours, so it does not suppress
 	// results; only a domain that cannot become ours does.
@@ -369,6 +373,14 @@ func TestAvailable(t *testing.T) {
 	check("adm1n", false, "reserved")
 	check("x", true, "")
 	check("-x", false, "invalid")
+
+	// A short handle's repeats are not a look-alike: with a held, aa and aaa
+	// are still free, but a.a is aa all the same.
+	wantStatus(t, e.put(testKey(t), "a", e.now(), nil), 201, "")
+	check("aa", true, "")
+	check("aaa", true, "")
+	wantStatus(t, e.put(testKey(t), "aa", e.now(), nil), 201, "")
+	check("a.a", false, "too_similar")
 
 	// Dropping the handle is a mistake, not a search for the handle
 	// "available", which is reserved and can never be registered.
