@@ -43,10 +43,14 @@ func FuzzSkeleton(f *testing.F) {
 		for i := 0; i < len(sk); i++ {
 			assert.False(t, sk[i] >= 'A' && sk[i] <= 'Z', "upper-case ASCII survives in %q", sk)
 		}
-		var last rune = -1
-		for _, r := range sk {
-			assert.NotEqual(t, last, r, "doubled rune %q survives in %q", r, sk)
-			last = r
+		// A short skeleton keeps its runs (a, aa and aaa differ); a longer
+		// one carries none.
+		if utf8.RuneCountInString(sk) > shortSkeleton {
+			var last rune = -1
+			for _, r := range sk {
+				assert.NotEqual(t, last, r, "doubled rune %q survives in %q", r, sk)
+				last = r
+			}
 		}
 
 		// Separators never distinguish handles. Only for valid UTF-8: removing

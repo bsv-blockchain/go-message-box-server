@@ -39,6 +39,20 @@ func TestSkeleton(t *testing.T) {
 		"2ed":       "zed",
 		"8ob":       "bob",
 		"--":        "",
+		// a short skeleton keeps its repeats: a, aa and aaa are three handles
+		"a":       "a",
+		"aa":      "aa",
+		"aaa":     "aaa",
+		"a.a":     "aa",
+		"A-A":     "aa",
+		"abb":     "abb",
+		"vvv":     "wv",
+		"rooot":   "rot",
+		"root":    "rot",
+		"gooogle": "gogle",
+		"paypall": "paypal",
+		// longer than shortSkeleton, so its runs still fold
+		"aaaa": "a",
 	}
 	for in, want := range cases {
 		if got := Skeleton(in); got != want {
