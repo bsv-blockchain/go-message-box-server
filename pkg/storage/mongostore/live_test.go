@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,6 +187,152 @@ func TestNextLiveDelay(t *testing.T) {
 	if got := nextLiveDelay(liveRetryDelay); got != 2*liveRetryDelay {
 		t.Fatalf("second delay = %v, want %v", got, 2*liveRetryDelay)
 	}
+}
+
+// A failed TTL restore is retried until the index exists. The stream reopens
+// without waiting for that, and the later success is not another restart: the
+// second CreateOne blocks until the reopened stream is up, so a repair that
+// ran inside the stream loop would deadlock.
+func TestSubscribeLive_RetriesTTLIndexWithoutRestart(t *testing.T) {
+	opened := make(chan struct{})
+	repaired := make(chan struct{})
+	var creates atomic.Int32
+	var watches atomic.Int32
+
+	s := &Store{
+		liveWatch: func(ctx context.Context, _ *bson.Raw, _ func(storage.LiveEvent)) error {
+			if watches.Add(1) == 1 {
+				return errStreamInvalidated
+			}
+			close(opened)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		liveIndexCreate: func(ctx context.Context) error {
+			if creates.Add(1) == 1 {
+				return errors.New("createIndexes failed")
+			}
+			select {
+			case <-opened:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			close(repaired)
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.SubscribeLive(ctx, func(storage.LiveEvent) {}) }()
+
+	within := liveRetryDelay + 3*time.Second
+	select {
+	case <-opened:
+	case <-time.After(within):
+		t.Fatal("stream did not reopen while the TTL index repair was still pending")
+	}
+	select {
+	case <-repaired:
+	case <-time.After(within):
+		t.Fatal("TTL index repair was not retried after the first CreateOne failed")
+	}
+	if n := creates.Load(); n != 2 {
+		t.Fatalf("CreateOne calls = %d, want 2 (one failure, then a repair)", n)
+	}
+	if n := watches.Load(); n != 2 {
+		t.Fatalf("streams = %d, want 2 (the drop, then one reopen)", n)
+	}
+	if n := s.liveRestarts.Load(); n != 1 {
+		t.Fatalf("restarts = %d, want 1", n)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SubscribeLive returned %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SubscribeLive did not return after cancel")
+	}
+}
+
+// A drop while CreateOne is in flight has to stay pending: that call may have
+// indexed the collection that was just dropped, and no second loop is started.
+func TestLiveIndexRepair_RetriesDropDuringCreate(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var creates atomic.Int32
+	s := &Store{
+		liveIndexCreate: func(context.Context) error {
+			if creates.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return nil
+		},
+	}
+	s.restoreLiveEventsIndex(t.Context())
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TTL index repair did not start")
+	}
+	s.restoreLiveEventsIndex(t.Context())
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s.liveIndex.mu.Lock()
+		running := s.liveIndex.running
+		s.liveIndex.mu.Unlock()
+		if !running && creates.Load() >= 2 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("CreateOne calls = %d, want a second repair after the drop", creates.Load())
+}
+
+// The repair stops with the subscriber. A CreateOne that fails for good must
+// not keep retrying after ctx ends.
+func TestLiveIndexRepair_StopsWhenContextEnds(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var creates atomic.Int32
+	s := &Store{
+		liveIndexCreate: func(context.Context) error {
+			if creates.Add(1) == 1 {
+				close(entered)
+			}
+			<-release
+			return errors.New("createIndexes failed")
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	s.restoreLiveEventsIndex(ctx)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TTL index repair did not start")
+	}
+	cancel()
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s.liveIndex.mu.Lock()
+		running := s.liveIndex.running
+		s.liveIndex.mu.Unlock()
+		if !running {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("TTL index repair still running after cancel")
 }
 
 // Dropping live_events invalidates every stream on it. A subscriber must come

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -68,6 +69,20 @@ type liveEventDoc struct {
 	CreatedAt  time.Time `bson:"createdAt"`
 }
 
+// liveWatchFunc is watchLive's signature, so a test can stand in for the stream.
+type liveWatchFunc func(context.Context, *bson.Raw, func(storage.LiveEvent)) error
+
+// liveIndexRepair is the single in-flight attempt to put the TTL index back
+// after live_events is dropped. A drop sets pending. The retry loop clears it
+// before each CreateOne, so a drop during that call sets pending again and is
+// retried instead of forgotten. running means the loop is up; a later drop
+// only marks it pending.
+type liveIndexRepair struct {
+	mu      sync.Mutex
+	pending bool
+	running bool
+}
+
 // PublishLive implements storage.LiveBus.
 func (s *Store) PublishLive(ctx context.Context, e storage.LiveEvent) error {
 	_, err := s.db.Collection(liveEventsColl).InsertOne(ctx, liveEventDoc{
@@ -86,13 +101,18 @@ func (s *Store) PublishLive(ctx context.Context, e storage.LiveEvent) error {
 // failure, resuming after the last event it handed on, or from now if the
 // server no longer has that point in its oplog. On a standalone server, which
 // has no change streams, it logs that once and waits for ctx: live delivery
-// then reaches only the instance that stored the message.
+// then reaches only the instance that stored the message. A dropped collection
+// is recreated without its TTL index; that index is restored in the background.
 func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) error {
 	var token bson.Raw
 	delay := liveRetryDelay
+	watch := s.watchLive
+	if s.liveWatch != nil {
+		watch = s.liveWatch
+	}
 	for {
 		before := token
-		err := s.watchLive(ctx, &token, fn)
+		err := watch(ctx, &token, fn)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -114,10 +134,10 @@ func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) e
 			slog.Warn("live event stream invalidated; resuming from now", "error", err)
 			token = nil
 			// A drop took the TTL index with it, and the collection the next
-			// insert re-creates would otherwise keep events for good.
-			if _, ierr := s.db.Collection(liveEventsColl).Indexes().CreateOne(ctx, liveEventsIndex); ierr != nil {
-				slog.Warn("could not restore the live_events TTL index", "error", ierr)
-			}
+			// insert re-creates would otherwise keep events for good. Repair
+			// runs off this loop: blocking the reopen on CreateOne would stall
+			// delivery, and one failed attempt must not be the last.
+			s.restoreLiveEventsIndex(ctx)
 		case isHistoryLost(err):
 			slog.Warn("live event stream lost its resume point; resuming from now", "error", err)
 			token = nil
@@ -136,6 +156,90 @@ func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) e
 // nextLiveDelay doubles d, up to liveMaxRetryDelay.
 func nextLiveDelay(d time.Duration) time.Duration {
 	return min(2*d, liveMaxRetryDelay)
+}
+
+// restoreLiveEventsIndex puts the TTL index back after live_events is dropped
+// or renamed. CreateOne runs off the stream loop, so a slow or failing server
+// does not stall delivery, and it is retried with the stream's backoff until
+// the index exists or ctx ends. One loop serves the store: a drop while that
+// loop is already running marks the repair pending instead of starting another.
+func (s *Store) restoreLiveEventsIndex(ctx context.Context) {
+	s.liveIndex.mu.Lock()
+	s.liveIndex.pending = true
+	start := !s.liveIndex.running
+	if start {
+		s.liveIndex.running = true
+	}
+	s.liveIndex.mu.Unlock()
+	if start {
+		go s.retryLiveEventsIndex(ctx)
+	}
+}
+
+// retryLiveEventsIndex tries CreateOne until it succeeds or ctx ends. The
+// backoff matches the stream's: liveRetryDelay, doubling up to liveMaxRetryDelay.
+func (s *Store) retryLiveEventsIndex(ctx context.Context) {
+	delay := liveRetryDelay
+	for {
+		// This attempt covers every drop seen so far. A drop that arrives
+		// while CreateOne is in flight sets pending again and is retried.
+		s.liveIndex.mu.Lock()
+		s.liveIndex.pending = false
+		s.liveIndex.mu.Unlock()
+
+		err := s.createLiveEventsIndex(ctx)
+		if ctx.Err() != nil {
+			s.stopLiveIndexRepair()
+			return
+		}
+		if err == nil {
+			s.liveIndex.mu.Lock()
+			again := s.liveIndex.pending
+			if !again {
+				s.liveIndex.running = false
+			}
+			s.liveIndex.mu.Unlock()
+			if !again {
+				return
+			}
+			delay = liveRetryDelay
+			continue
+		}
+		slog.Warn("could not restore the live_events TTL index", "error", err, "in", delay)
+		if waitErr := sleepOrDone(ctx, delay); waitErr != nil {
+			s.stopLiveIndexRepair()
+			return
+		}
+		delay = nextLiveDelay(delay)
+	}
+}
+
+// createLiveEventsIndex builds the TTL index, or calls the test hook when one is set.
+func (s *Store) createLiveEventsIndex(ctx context.Context) error {
+	if s.liveIndexCreate != nil {
+		return s.liveIndexCreate(ctx)
+	}
+	_, err := s.db.Collection(liveEventsColl).Indexes().CreateOne(ctx, liveEventsIndex)
+	return err
+}
+
+// stopLiveIndexRepair marks the retry loop finished so a later drop can start one.
+func (s *Store) stopLiveIndexRepair() {
+	s.liveIndex.mu.Lock()
+	s.liveIndex.running = false
+	s.liveIndex.mu.Unlock()
+}
+
+// sleepOrDone waits for d or until ctx ends.
+func sleepOrDone(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // watchLive streams inserts into liveEventsColl to fn until the stream fails
