@@ -407,14 +407,22 @@ func TestLiveBus_Mongo_RecoversFromDrop(t *testing.T) {
 		select {
 		case e := <-got:
 			if e.MessageID == "after-drop" {
-				ttl, err := hasTTLIndex(ctx, a)
-				if err != nil {
-					t.Fatal(err)
+				// The repair runs beside the reopened stream, not before it,
+				// so the index can land just after the first event does.
+				restored := time.Now().Add(5 * time.Second)
+				for {
+					ttl, err := hasTTLIndex(ctx, a)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ttl {
+						return
+					}
+					if time.Now().After(restored) {
+						t.Fatal("TTL index not restored on the re-created collection")
+					}
+					time.Sleep(100 * time.Millisecond)
 				}
-				if !ttl {
-					t.Fatal("TTL index not restored on the re-created collection")
-				}
-				return
 			}
 		case <-tick.C:
 		case <-deadline:
