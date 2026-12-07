@@ -102,8 +102,13 @@ func (s *Store) PublishLive(ctx context.Context, e storage.LiveEvent) error {
 // server no longer has that point in its oplog. On a standalone server, which
 // has no change streams, it logs that once and waits for ctx: live delivery
 // then reaches only the instance that stored the message. A dropped collection
-// is recreated without its TTL index; that index is restored in the background.
+// is recreated without its TTL index; that index is restored in the background,
+// and SubscribeLive waits for that repair to stop before it returns.
 func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) error {
+	// The caller closes the store once this returns, so a repair started here
+	// must not outlive it. Each one ends with ctx.
+	var repairs sync.WaitGroup
+	defer repairs.Wait()
 	var token bson.Raw
 	delay := liveRetryDelay
 	watch := s.watchLive
@@ -137,7 +142,7 @@ func (s *Store) SubscribeLive(ctx context.Context, fn func(storage.LiveEvent)) e
 			// insert re-creates would otherwise keep events for good. Repair
 			// runs off this loop: blocking the reopen on CreateOne would stall
 			// delivery, and one failed attempt must not be the last.
-			s.restoreLiveEventsIndex(ctx)
+			s.restoreLiveEventsIndex(ctx, &repairs)
 		case isHistoryLost(err):
 			slog.Warn("live event stream lost its resume point; resuming from now", "error", err)
 			token = nil
@@ -163,7 +168,8 @@ func nextLiveDelay(d time.Duration) time.Duration {
 // does not stall delivery, and it is retried with the stream's backoff until
 // the index exists or ctx ends. One loop serves the store: a drop while that
 // loop is already running marks the repair pending instead of starting another.
-func (s *Store) restoreLiveEventsIndex(ctx context.Context) {
+// A loop it starts is added to wg, so the caller can wait for it to stop.
+func (s *Store) restoreLiveEventsIndex(ctx context.Context, wg *sync.WaitGroup) {
 	s.liveIndex.mu.Lock()
 	s.liveIndex.pending = true
 	start := !s.liveIndex.running
@@ -172,7 +178,7 @@ func (s *Store) restoreLiveEventsIndex(ctx context.Context) {
 	}
 	s.liveIndex.mu.Unlock()
 	if start {
-		go s.retryLiveEventsIndex(ctx)
+		wg.Go(func() { s.retryLiveEventsIndex(ctx) })
 	}
 }
 

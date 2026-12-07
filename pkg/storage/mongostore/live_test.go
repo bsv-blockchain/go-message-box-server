@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -259,9 +260,59 @@ func TestSubscribeLive_RetriesTTLIndexWithoutRestart(t *testing.T) {
 	}
 }
 
+// SubscribeLive returns only once the TTL index repair it started has stopped:
+// the server closes the store as soon as the bus returns, so nothing of the
+// subscription may still be running against it.
+func TestSubscribeLive_WaitsForTTLIndexRepair(t *testing.T) {
+	entered := make(chan struct{})
+	var repairStopped atomic.Bool
+	var watches atomic.Int32
+	s := &Store{
+		liveWatch: func(ctx context.Context, _ *bson.Raw, _ func(storage.LiveEvent)) error {
+			if watches.Add(1) == 1 {
+				return errStreamInvalidated
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		liveIndexCreate: func(ctx context.Context) error {
+			close(entered)
+			<-ctx.Done()
+			// A CreateOne takes a moment to notice the cancel.
+			time.Sleep(100 * time.Millisecond)
+			repairStopped.Store(true)
+			return ctx.Err()
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.SubscribeLive(ctx, func(storage.LiveEvent) {}) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TTL index repair did not start")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SubscribeLive returned %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SubscribeLive did not return after cancel")
+	}
+	if !repairStopped.Load() {
+		t.Fatal("SubscribeLive returned while its TTL index repair was still running")
+	}
+}
+
 // A drop while CreateOne is in flight has to stay pending: that call may have
 // indexed the collection that was just dropped, and no second loop is started.
 func TestLiveIndexRepair_RetriesDropDuringCreate(t *testing.T) {
+	var repairs sync.WaitGroup
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var creates atomic.Int32
@@ -274,13 +325,13 @@ func TestLiveIndexRepair_RetriesDropDuringCreate(t *testing.T) {
 			return nil
 		},
 	}
-	s.restoreLiveEventsIndex(t.Context())
+	s.restoreLiveEventsIndex(t.Context(), &repairs)
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("TTL index repair did not start")
 	}
-	s.restoreLiveEventsIndex(t.Context())
+	s.restoreLiveEventsIndex(t.Context(), &repairs)
 	close(release)
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -299,6 +350,7 @@ func TestLiveIndexRepair_RetriesDropDuringCreate(t *testing.T) {
 // The repair stops with the subscriber. A CreateOne that fails for good must
 // not keep retrying after ctx ends.
 func TestLiveIndexRepair_StopsWhenContextEnds(t *testing.T) {
+	var repairs sync.WaitGroup
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var creates atomic.Int32
@@ -313,7 +365,7 @@ func TestLiveIndexRepair_StopsWhenContextEnds(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	s.restoreLiveEventsIndex(ctx)
+	s.restoreLiveEventsIndex(ctx, &repairs)
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
