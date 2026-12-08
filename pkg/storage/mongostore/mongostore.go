@@ -59,6 +59,18 @@ type Store struct {
 
 	// liveLifetime overrides liveStreamLifetime when set; tests shorten it.
 	liveLifetime time.Duration
+
+	// liveWatch, when set, replaces watchLive. Tests simulate a stream ending
+	// without a server.
+	liveWatch liveWatchFunc
+
+	// liveIndexCreate, when set, replaces the live_events TTL CreateOne. Tests
+	// fail a repair and then let it succeed.
+	liveIndexCreate func(context.Context) error
+
+	// liveIndex is the in-flight restore of the live_events TTL index. The
+	// zero value is idle.
+	liveIndex liveIndexRepair
 }
 
 // opTimeout bounds every operation the driver performs. Without it the driver
