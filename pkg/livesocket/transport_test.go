@@ -89,8 +89,14 @@ func TestTransportMatchesTSFrames(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(sent, frame) {
-				gotJSON, _ := json.Marshal(sent)
-				wantJSON, _ := json.Marshal(frame)
+				gotJSON, err := json.Marshal(sent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantJSON, err := json.Marshal(frame)
+				if err != nil {
+					t.Fatal(err)
+				}
 				t.Fatalf("Go sent\n%s\nTS sent\n%s", gotJSON, wantJSON)
 			}
 		})

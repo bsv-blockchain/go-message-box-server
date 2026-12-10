@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+
 	"github.com/bsv-blockchain/go-message-box-server/internal/logger"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/config"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/handlers"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/p2p"
 	mbstorage "github.com/bsv-blockchain/go-message-box-server/pkg/storage"
-	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 )
 
 // emptyRegistry is a handle registry with nothing in it. The wiring under test
