@@ -5,8 +5,8 @@ go 1.27.4
 require (
 	firebase.google.com/go/v4 v4.23.0
 	github.com/bsv-blockchain/go-bsv-middleware v0.16.9
-	github.com/bsv-blockchain/go-sdk v1.7.12
-	github.com/bsv-blockchain/go-wallet-toolbox v0.194.0
+	github.com/bsv-blockchain/go-sdk v1.7.14
+	github.com/bsv-blockchain/go-wallet-toolbox v0.194.1
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/lib/pq v1.12.3
 	github.com/mattn/go-sqlite3 v1.14.55
@@ -63,16 +63,16 @@ require (
 	github.com/benbjohnson/clock v1.3.5 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bitcoin-sv/bdk/module/gobdk v1.4.0 // indirect
-	github.com/bsv-blockchain/aerospike-client-go/v8 v8.7.1-bsv6 // indirect
+	github.com/bsv-blockchain/aerospike-client-go/v8 v8.10.0-bsv1 // indirect
 	github.com/bsv-blockchain/go-batcher/v2 v2.1.2 // indirect
 	github.com/bsv-blockchain/go-bt/v2 v2.7.6 // indirect
-	github.com/bsv-blockchain/go-chaincfg v1.7.1 // indirect
-	github.com/bsv-blockchain/go-chaintracks v1.4.10 // indirect
+	github.com/bsv-blockchain/go-chaincfg v1.7.2 // indirect
+	github.com/bsv-blockchain/go-chaintracks v1.4.11 // indirect
 	github.com/bsv-blockchain/go-lockfree-queue v1.2.1 // indirect
-	github.com/bsv-blockchain/go-p2p-message-bus v0.3.5 // indirect
+	github.com/bsv-blockchain/go-p2p-message-bus v0.3.6 // indirect
 	github.com/bsv-blockchain/go-safe-conversion v1.2.1 // indirect
 	github.com/bsv-blockchain/go-subtree v1.7.1 // indirect
-	github.com/bsv-blockchain/go-teranode-p2p-client v0.3.7 // indirect
+	github.com/bsv-blockchain/go-teranode-p2p-client v0.3.8 // indirect
 	github.com/bsv-blockchain/go-tx-map v1.5.2 // indirect
 	github.com/bsv-blockchain/go-wire v1.5.2 // indirect
 	github.com/bsv-blockchain/teranode v0.16.1 // indirect
@@ -182,7 +182,7 @@ require (
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
 	github.com/mr-tron/base58 v1.3.0 // indirect
-	github.com/mrz1836/go-whatsonchain v1.4.0 // indirect
+	github.com/mrz1836/go-whatsonchain v1.4.1 // indirect
 	github.com/multiformats/go-base32 v0.1.0 // indirect
 	github.com/multiformats/go-base36 v0.2.0 // indirect
 	github.com/multiformats/go-multiaddr v0.16.1 // indirect
