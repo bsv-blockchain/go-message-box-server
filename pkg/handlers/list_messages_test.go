@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/bsv-blockchain/go-message-box-server/pkg/storage"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/storage/sqlstore"
@@ -685,5 +688,60 @@ func TestTrimmedEmpty(t *testing.T) {
 		if got := trimmedEmpty(c.s); got != c.want {
 			t.Errorf("trimmedEmpty(%q) = %v, want %v", c.s, got, c.want)
 		}
+	}
+}
+
+func TestReadMessagePagePaymentTransactionBytes(t *testing.T) {
+	const envelope = `{"message":{"ciphertext":"opaque"},"payment":{"outputs":[{"outputIndex":1}],"tx":`
+	const legacy = envelope + `"AAF/gP8="}}`
+	const standard = envelope + `[0,1,127,128,255]}}`
+	const withMetadata = `{"message":"<a>&","payment":{"labels":["hello"],"tx":"AP8=","outputs":[],"description":"delivery"},"future":1234567890123456789}`
+	const portableMetadata = `{"future":1234567890123456789,"message":"<a>&","payment":{"description":"delivery","labels":["hello"],"outputs":[],"tx":[0,255]}}`
+
+	for _, tc := range []struct{ name, stored, want string }{
+		{"Go stored payment", legacy, standard},
+		{"portable payment", standard, standard},
+		{"preserve fields and integer precision", withMetadata, portableMetadata},
+		{"plain message", "opaque", "opaque"},
+		{"application payload", `{"message":{"payment":{"tx":"AQID"}}}`, `{"message":{"payment":{"tx":"AQID"}}}`},
+		{"no envelope", `{"payment":{"tx":"AQID"}}`, `{"payment":{"tx":"AQID"}}`},
+		{"nonobject", `{"message":"ok","payment":"ref"}`, `{"message":"ok","payment":"ref"}`},
+		{"malformed transaction", envelope + `"!"}}`, envelope + `"!"}}`},
+		{"empty transaction", envelope + `""}}`, envelope + `""}}`},
+		{"no payment", `{"message":"hello"}`, `{"message":"hello"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			srv := setupTestServer(t)
+			id := "paid-message"
+			require.NoError(t, srv.Store.InsertMessage(ctx, storage.NewMessage{
+				MessageID: id, Recipient: mockIdentityKey, MessageBox: "inbox", Sender: "02sender", Body: tc.stored,
+			}))
+
+			for _, filter := range []*string{nil, &id} {
+				page, failure, err := srv.readMessagePage(ctx, mockIdentityKey, "inbox", listPagination{Limit: 1}, filter, -1)
+				require.NoError(t, err)
+				require.Nil(t, failure)
+				require.Len(t, page.Messages, 1)
+				require.Equal(t, tc.want, page.Messages[0].Body)
+
+				if tc.stored == legacy {
+					// Charge the expanded byte array to the response, including indexed reads.
+					budget := listMessagesResponseByteOverhead + messageJSONBytes(t, page.Messages[0])
+					_, failure, err = srv.readMessagePage(ctx, mockIdentityKey, "inbox", listPagination{Limit: 1}, filter, budget-1)
+					require.NoError(t, err)
+					require.NotNil(t, failure)
+					require.Equal(t, http.StatusRequestEntityTooLarge, failure.status)
+					exact, failure, err := srv.readMessagePage(ctx, mockIdentityKey, "inbox", listPagination{Limit: 1}, filter, budget)
+					require.NoError(t, err)
+					require.Nil(t, failure)
+					require.Equal(t, page, exact)
+				}
+			}
+			rows, err := srv.Store.ListMessages(ctx, mockIdentityKey, "inbox")
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, tc.stored, rows[0].Body)
+		})
 	}
 }

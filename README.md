@@ -244,6 +244,14 @@ All endpoints below require BRC-31 authentication via the `go-bsv-middleware` au
 | GET    | `/permissions/list`   | List all permissions with pagination                      |
 | GET    | `/permissions/quote`  | Get a delivery price quote for one or more recipients     |
 
+For paid messages, parse the returned message body as JSON. The
+`payment.tx` field is an array of bytes (integers from 0 to 255), as
+defined by the [Message Box HTTP contract](https://github.com/bsv-blockchain/ts-stack/blob/main/specs/messaging/message-box-http.yaml).
+The server converts previously stored base64 transactions when listing
+messages, including reads by message ID. Storage stays unchanged and the
+response limit includes the bytes sent on the wire. A recipient can list a
+retained message again without a new payment from the sender.
+
 <br/>
 
 <details>
