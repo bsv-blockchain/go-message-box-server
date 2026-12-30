@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/bsv-blockchain/go-message-box-server/internal/logger"
 )
 
@@ -77,4 +79,46 @@ func TestSendMessage_BodyLimit(t *testing.T) {
 
 	srv.SetMaxMessageBodyBytes(-1)
 	wantStatus(t, send("unlimited", strings.Repeat("x", 2<<20)), 200, "")
+}
+
+// sendMessage stores payment.tx as base64, and listing converts it to the byte
+// array recipients expect. Listing a payment that sendMessage itself stored
+// keeps the two formats in step. With only a recipient fee due, the server
+// takes no payment of its own, so the nil test wallet is never called.
+func TestSendMessage_PaymentListedAsBytes(t *testing.T) {
+	const box = "payment_inbox"
+	const envelope = `{"message":"ciphertext","payment":{"description":"fee","outputs":[{"outputIndex":1,"protocol":"wallet payment",` +
+		`"paymentRemittance":{"derivationPrefix":"cHJl","derivationSuffix":"c3Vm","senderIdentityKey":"` + mockIdentityKey + `"}}],"tx":`
+	srv := setupTestServer(t)
+	sender, recipient := testKey(t).PubKey().ToDERHex(), testKey(t).PubKey().ToDERHex()
+	require.NoError(t, srv.Store.SetPermission(t.Context(), recipient, nil, box, 10))
+
+	body := mustMarshal(t, map[string]any{
+		"message": map[string]any{"recipient": recipient, "messageBox": box, "messageId": "m-paid", "body": "ciphertext"},
+		"payment": map[string]any{
+			"tx":          []int{0, 1, 127, 128, 255},
+			"description": "fee",
+			"outputs": []map[string]any{{
+				"outputIndex": 1,
+				"protocol":    "wallet payment",
+				"paymentRemittance": map[string]any{
+					"derivationPrefix": "cHJl", "derivationSuffix": "c3Vm", "senderIdentityKey": mockIdentityKey,
+				},
+			}},
+		},
+	})
+	w := httptest.NewRecorder()
+	srv.sendMessage(w, httptest.NewRequestWithContext(t.Context(), "POST", "/sendMessage", bytes.NewReader(body)), sender)
+	wantStatus(t, w, 200, "")
+
+	stored, err := srv.Store.ListMessages(t.Context(), recipient, box)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.JSONEq(t, envelope+`"AAF/gP8="}}`, stored[0].Body)
+
+	page, failure, err := srv.readMessagePage(t.Context(), recipient, box, listPagination{Limit: 1}, nil, -1)
+	require.NoError(t, err)
+	require.Nil(t, failure)
+	require.Len(t, page.Messages, 1)
+	require.JSONEq(t, envelope+`[0,1,127,128,255]}}`, page.Messages[0].Body)
 }

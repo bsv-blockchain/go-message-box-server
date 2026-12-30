@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/bsv-blockchain/go-message-box-server/internal/logger"
 	"github.com/bsv-blockchain/go-message-box-server/pkg/storage"
@@ -314,6 +315,48 @@ func boundedInteger(v any, minValue, maxValue int) (int, bool) {
 	return int(iv), true
 }
 
+// listedMessageBody converts Go's stored base64 []byte representation into
+// the BRC-100 byte array expected by recipients. Convert on read so existing
+// paid messages work too, before charging bytes against the page budget.
+func listedMessageBody(body string) string {
+	if !strings.Contains(body, `"payment"`) {
+		return body
+	}
+
+	var envelope, payment map[string]json.RawMessage
+	if json.Unmarshal([]byte(body), &envelope) != nil || envelope["message"] == nil ||
+		json.Unmarshal(envelope["payment"], &payment) != nil {
+		return body
+	}
+	tx := payment["tx"]
+	if len(tx) == 0 || tx[0] != '"' {
+		return body
+	}
+	var decoded []byte
+	if json.Unmarshal(tx, &decoded) != nil || len(decoded) == 0 {
+		return body
+	}
+	// encoding/json treats []byte specially, but encodes []uint16 as numbers.
+	octets := make([]uint16, len(decoded))
+	for i, b := range decoded {
+		octets[i] = uint16(b)
+	}
+	var err error
+	payment["tx"], err = json.Marshal(octets)
+	if err != nil {
+		return body
+	}
+	envelope["payment"], err = marshalJSONNoEscape(payment)
+	if err != nil {
+		return body
+	}
+	encoded, err := marshalJSONNoEscape(envelope)
+	if err != nil {
+		return body
+	}
+	return string(encoded)
+}
+
 // readMessagePage fetches and formats one page, mirroring the TS reference
 // server's readMessagePage/appendMessage/appendMessageRows: it fetches one
 // row beyond pag.Limit so it can tell whether another page exists, then walks
@@ -343,7 +386,7 @@ func (s *Server) readMessagePage(ctx context.Context, recipient, messageBox stri
 
 		formatted := MessageOut{
 			MessageID: m.MessageID,
-			Body:      m.Body,
+			Body:      listedMessageBody(m.Body),
 			Sender:    m.Sender,
 			CreatedAt: formatTime(m.CreatedAt),
 			UpdatedAt: formatTime(m.UpdatedAt),
