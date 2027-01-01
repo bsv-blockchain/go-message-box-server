@@ -18,7 +18,7 @@
         "@istanbuljs/load-nyc-config": {
             "js-yaml": "^4.3.2"
         },
-        "glob": "^14.0.2",
+        "glob": "^14.0.9",
         "minimatch": "^11.0.25",
         "ws": "^8.23.0"
     },
